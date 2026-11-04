@@ -26,7 +26,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["positioning.js", "output-formatting.js", "shortcuts.js", "theme.js", "content.js"],
+      "js": ["positioning.js", "ocr-layout.js", "output-formatting.js", "shortcuts.js", "theme.js", "content.js"],
       "run_at": "document_end",
       "all_frames": true,
       "match_about_blank": true

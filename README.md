@@ -60,15 +60,16 @@
 node tests/run-tests.js
 ```
 
-测试覆盖弹框定位、请求缓存、输出格式及 OCR 布局等逻辑；`tests/` 还包含浏览器交互检查页面。自动测试不代替真实浏览器中的划词、OCR、API 请求和 Windows 启动器验证。
+测试覆盖弹框定位、请求缓存、模型设置、Markdown 渲染、输出格式及 OCR 布局与裁剪等逻辑；`tests/` 还包含浏览器交互检查页面。自动测试不代替真实浏览器中的划词、OCR、API 请求和 Windows 启动器验证。
 
 | 目录 / 文件 | 用途 |
 | --- | --- |
-| `background.js` | 后台消息处理及模型请求 |
+| `background.js`、`background-core.js` | 后台消息处理、模型请求及可测试的请求逻辑 |
 | `content.js`、`popover.css` | 网页划词与解释框 |
+| `output-formatting.js`、`positioning.js`、`ocr-layout.js` | 输出格式、弹框定位及 OCR 版面分析等共用逻辑 |
 | `popup/` | 扩展设置 |
 | `pdf/` | PDF 阅读器及随附组件 |
-| `ocr/` | 网页 OCR 后台识别 |
+| `ocr/` | 网页 OCR 后台识别；`ocr-engine.js` 为 PDF 阅读器与网页 OCR 共用的 Tesseract 引擎 |
 | `vocabulary/`、`vocabulary-store.js` | 生词界面及存储 |
 | `windows-launcher/` | Windows PDF 右键启动器 |
 | `tests/` | 回归测试及交互检查页面 |

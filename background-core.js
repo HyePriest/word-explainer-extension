@@ -7,6 +7,22 @@
 
   const CACHE_TTL_MS = 10 * 60 * 1000;
   const CACHE_MAX_ENTRIES = 50;
+  const DEFAULT_MODEL = 'deepseek-v4-flash';
+  const PRO_MODEL = 'deepseek-v4-pro';
+  const INPUT_TYPES = ['WORD', 'PHRASE', 'PASSAGE'];
+
+  // 旧版 deepseek-reasoner 设置迁移到 V4 Pro，其余值一律回退到默认模型。
+  function normalizeModel(model) {
+    return model === PRO_MODEL || model === 'deepseek-reasoner' ? PRO_MODEL : DEFAULT_MODEL;
+  }
+
+  function normalizeMode(mode) {
+    return mode === 'EN' ? 'EN' : 'ZH';
+  }
+
+  function normalizeInputType(inputType) {
+    return INPUT_TYPES.includes(inputType) ? inputType : 'PASSAGE';
+  }
 
   function getOutputTokenLimit(inputType, text) {
     if (inputType === 'WORD') return 700;
@@ -25,7 +41,7 @@
   }
 
   function buildExplanationUserPayload(inputType, text, sourceKind) {
-    const normalizedInputType = ['WORD', 'PHRASE', 'PASSAGE'].includes(inputType) ? inputType : 'PASSAGE';
+    const normalizedInputType = normalizeInputType(inputType);
     return {
       input_type: normalizedInputType,
       output_scope: normalizedInputType === 'PASSAGE' && String(text || '').length > 4000
@@ -75,12 +91,17 @@
   return {
     CACHE_MAX_ENTRIES,
     CACHE_TTL_MS,
+    DEFAULT_MODEL,
+    PRO_MODEL,
     ExpiringLruCache,
     buildCacheKey,
     buildExplanationUserPayload,
     extractSseEvents,
     getOutputTokenLimit,
     isRetryableStatus,
+    normalizeInputType,
+    normalizeMode,
+    normalizeModel,
     normalizeSourceKind,
   };
 });

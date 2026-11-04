@@ -4,7 +4,7 @@
   const result = document.getElementById('quick-result');
   const status = document.getElementById('quick-status');
   const copy = document.getElementById('quick-copy');
-  const { classifyInput, normalizeExplanationMarkdown, parseMarkdown } = WordExplainerOutputFormatting;
+  const { MAX_INPUT_CHARACTERS, classifyInput, normalizeExplanationMarkdown, parseMarkdown } = WordExplainerOutputFormatting;
   let port = null;
   let pasteTimer = null;
   let revision = 0;
@@ -25,8 +25,11 @@
   function translate() {
     cancel();
     const text = input.value.trim();
-    if (!text || text.length > 20000) {
-      setStatus(text ? '文字超过 20,000 字符，请分段翻译' : '请先粘贴或输入文字', true);
+    if (!text || text.length > MAX_INPUT_CHARACTERS) {
+      setStatus(
+        text ? `文字超过 ${MAX_INPUT_CHARACTERS.toLocaleString('en-US')} 字符，请分段翻译` : '请先粘贴或输入文字',
+        true
+      );
       return;
     }
     const inputType = classifyInput(text);

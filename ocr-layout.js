@@ -7,6 +7,8 @@
 
   const MAX_ANALYSIS_WIDTH = 720;
   const MAX_ANALYSIS_HEIGHT = 480;
+  const DEFAULT_MAX_OCR_CROP_PIXELS = 6_000_000;
+  const MAX_OCR_CROP_DIMENSION = 3200;
 
   function percentile(values, ratio) {
     if (values.length === 0) return 0;
@@ -186,11 +188,78 @@
     };
   }
 
+  // 裁剪区域放大到适合 Tesseract 的尺寸，同时限制最长边和总像素，避免占用过多内存。
+  function calculateOcrCropSize(sourceWidth, sourceHeight, maxPixels = DEFAULT_MAX_OCR_CROP_PIXELS) {
+    const width = Math.max(1, Number(sourceWidth) || 1);
+    const height = Math.max(1, Number(sourceHeight) || 1);
+    const desiredBoost = width < 1200 ? Math.min(2, 1200 / width) : 1;
+    const maxDimensionFactor = MAX_OCR_CROP_DIMENSION / Math.max(width, height);
+    const maxPixelFactor = Math.sqrt(maxPixels / (width * height));
+    const factor = Math.max(0.25, Math.min(desiredBoost, maxDimensionFactor, maxPixelFactor));
+    return {
+      width: Math.max(1, Math.round(width * factor)),
+      height: Math.max(1, Math.round(height * factor)),
+    };
+  }
+
+  // 把源图像的一块区域绘制到白底画布上，供 OCR 使用。
+  function drawOcrCrop(source, sourceRect, outputSize) {
+    const canvas = document.createElement('canvas');
+    canvas.width = outputSize.width;
+    canvas.height = outputSize.height;
+    const context = canvas.getContext('2d', { alpha: false });
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(
+      source,
+      sourceRect.x,
+      sourceRect.y,
+      sourceRect.width,
+      sourceRect.height,
+      0,
+      0,
+      canvas.width,
+      canvas.height
+    );
+    return canvas;
+  }
+
+  // 视口 / 页面坐标中的区域映射到源图像像素，并夹在图像范围内。
+  function mapRegionToSource(region, sourceWidth, sourceHeight, displayWidth, displayHeight) {
+    const scaleX = sourceWidth / Math.max(1, displayWidth);
+    const scaleY = sourceHeight / Math.max(1, displayHeight);
+    const x = Math.min(Math.max(0, sourceWidth - 1), Math.max(0, Math.floor(region.left * scaleX)));
+    const y = Math.min(Math.max(0, sourceHeight - 1), Math.max(0, Math.floor(region.top * scaleY)));
+    return {
+      x,
+      y,
+      width: Math.max(1, Math.min(sourceWidth - x, Math.ceil(region.width * scaleX))),
+      height: Math.max(1, Math.min(sourceHeight - y, Math.ceil(region.height * scaleY))),
+    };
+  }
+
+  function normalizeOcrText(text) {
+    return String(text ?? '')
+      .replace(/\r/g, '')
+      .split('\n')
+      .map((line) => line.replace(/[\t ]+/g, ' ').trim())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
   return {
+    DEFAULT_MAX_OCR_CROP_PIXELS,
     analyzeTextLines,
+    calculateOcrCropSize,
     chooseOcrPageSegmentation,
     chooseCanvasPageSegmentation,
+    drawOcrCrop,
     getTextLineRegions,
     inspectCanvasTextLayout,
+    mapRegionToSource,
+    normalizeOcrText,
   };
 });

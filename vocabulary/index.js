@@ -1,3 +1,6 @@
+// 与 vocabulary-store.js 中的 STORAGE_KEY 保持一致。
+const VOCAB_STORAGE_KEY = 'vocabularyDataV1';
+
 const state = {
   entries: [],
   filter: 'pending',
@@ -12,6 +15,7 @@ const noticeEl = document.getElementById('notice');
 const selectVisible = document.getElementById('select-visible');
 const sourceFilter = document.getElementById('source-filter');
 let noticeTimer = null;
+let reloadTimer = null;
 
 async function send(message) {
   const response = await chrome.runtime.sendMessage(message);
@@ -51,7 +55,7 @@ function formatBytes(bytes) {
 async function updateSummary() {
   const pending = state.entries.filter((entry) => !entry.organizedAt).length;
   const organized = state.entries.length - pending;
-  const bytes = await chrome.storage.local.getBytesInUse('vocabularyDataV1');
+  const bytes = await chrome.storage.local.getBytesInUse(VOCAB_STORAGE_KEY);
   document.getElementById('pending-count').textContent = String(pending);
   document.getElementById('organized-count').textContent = String(organized);
   document.getElementById('all-count').textContent = String(state.entries.length);
@@ -351,6 +355,15 @@ document.getElementById('import-file').addEventListener('change', async (event) 
   } catch (error) {
     showNotice(error.message || '无法导入这个 JSON 文件', 'error');
   }
+});
+
+// 其他标签页收藏或删除单词后自动刷新，保留当前的筛选与勾选。
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes[VOCAB_STORAGE_KEY]) return;
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => {
+    loadEntries().catch((error) => showNotice(error.message || '无法读取生词本', 'error'));
+  }, 150);
 });
 
 loadEntries(false).catch((error) => showNotice(error.message || '无法读取生词本', 'error'));

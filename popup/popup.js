@@ -1,4 +1,4 @@
-const DEFAULT_MODEL = 'deepseek-v4-flash';
+const { DEFAULT_MODEL, PRO_MODEL, normalizeModel } = WordExplainerBackgroundCore;
 
 const toggle = document.getElementById('toggle');
 const statusText = document.getElementById('status-text');
@@ -45,9 +45,7 @@ chrome.storage.local.get({ enabled: false, model: DEFAULT_MODEL, apiKey: '', sho
   statusText.textContent = enabled ? '已开启' : '已关闭';
   showQuickSaveToggle.checked = !!showQuickSave;
 
-  const normalizedModel = model === 'deepseek-v4-pro' || model === 'deepseek-reasoner'
-    ? 'deepseek-v4-pro'
-    : DEFAULT_MODEL;
+  const normalizedModel = normalizeModel(model);
   modelSelect.value = normalizedModel;
   if (model !== normalizedModel) chrome.storage.local.set({ model: normalizedModel });
 
@@ -71,7 +69,7 @@ toggle.addEventListener('change', async () => {
 modelSelect.addEventListener('change', async () => {
   const model = modelSelect.value;
   await chrome.storage.local.set({ model });
-  setStatus(modelStatus, model === 'deepseek-v4-pro' ? '已切换为 V4 Pro' : '已切换为 V4 Flash', 'success');
+  setStatus(modelStatus, model === PRO_MODEL ? '已切换为 V4 Pro' : '已切换为 V4 Flash', 'success');
 });
 
 document.getElementById('save-key').addEventListener('click', async () => {
@@ -117,13 +115,16 @@ document.getElementById('start-page-ocr').addEventListener('click', async () => 
     const message = {
       type: 'START_PAGE_OCR_V3',
       targetUrl: isExtensionPage ? (tab.url || '') : '',
+      targetTabId: tab.id,
       ocrProtocol: 3,
     };
+    // 区域 OCR 以整页截图为准，只发给顶层框架；否则每个 iframe 都会弹出一层遮罩。
+    const sendToTopFrame = () => chrome.tabs.sendMessage(tab.id, message, { frameId: 0 });
     let response;
     if (isExtensionPage) {
       response = await chrome.runtime.sendMessage(message);
     } else {
-      try { response = await chrome.tabs.sendMessage(tab.id, message); } catch (_) {}
+      try { response = await sendToTopFrame(); } catch (_) {}
       if (response?.ocrProtocol !== 3) {
         try {
           const injection = await chrome.runtime.sendMessage({
@@ -131,7 +132,7 @@ document.getElementById('start-page-ocr').addEventListener('click', async () => 
             tabId: tab.id,
           });
           if (!injection?.ok) throw new Error(injection?.error || '无法在当前页面启动插件');
-          response = await chrome.tabs.sendMessage(tab.id, message);
+          response = await sendToTopFrame();
         } catch (error) {
           throw new Error(`当前页面无法启动区域 OCR：${formatError(error)}`);
         }

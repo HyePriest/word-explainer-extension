@@ -5,23 +5,17 @@ import {
   RenderingCancelledException,
   TextLayer,
 } from './vendor/pdf.min.mjs';
-import Tesseract from './vendor/ocr/tesseract.esm.min.js';
-import '../ocr-layout.js';
+import { createOcrEngine, formatOcrError } from '../ocr/ocr-engine.js';
 
-const { inspectCanvasTextLayout } = globalThis.WordExplainerOcrLayout;
+const { calculateOcrCropSize, drawOcrCrop, mapRegionToSource } = globalThis.WordExplainerOcrLayout;
 
 const VENDOR_ROOT = new URL('./vendor/', import.meta.url).href;
-const OCR_ROOT = new URL('./vendor/ocr/', import.meta.url).href;
-const OCR_CORE_URL = new URL('core/tesseract-core-simd-lstm.wasm.js', OCR_ROOT).href;
 GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', VENDOR_ROOT).href;
 
 const MAX_RENDER_CONCURRENCY = 2;
 const MAX_RENDERED_PAGES = 4;
 const PAGE_KEEP_RADIUS = 1;
 const MAX_PAGE_CANVAS_PIXELS = 8_000_000;
-const MAX_OCR_CROP_PIXELS = 6_000_000;
-const OCR_IDLE_TIMEOUT_MS = 180_000;
-const OCR_RECOGNITION_TIMEOUT_MS = 60_000;
 const MAX_PDF_BYTES = 256 * 1024 * 1024;
 
 const viewerContainer = document.getElementById('viewer-container');
@@ -63,10 +57,7 @@ let activeRenderCount = 0;
 let renderSequence = 0;
 let ocrMode = false;
 let ocrSelectionState = null;
-let ocrWorkerPromise = null;
-let ocrWorker = null;
 let ocrBusy = false;
-let ocrIdleTimer = null;
 let zoomSnapshot = null;
 let zoomTransitionSequence = 0;
 
@@ -75,6 +66,7 @@ const renderQueue = [];
 const renderWaiters = new Map();
 const visiblePages = new Map();
 const pageAccessTimes = new Map();
+const ocrEngine = createOcrEngine({ logTag: '[Word Explainer PDF OCR]', logger: updateOcrProgress });
 
 function setStatus(message, type = '', duration = 3200) {
   clearTimeout(statusTimer);
@@ -881,7 +873,6 @@ function finishOcrSelection(event) {
   }).finally(() => {
     ocrBusy = false;
     ocrButton.disabled = !pdfDocument;
-    scheduleOcrWorkerShutdown();
   });
 }
 
@@ -898,47 +889,25 @@ async function recognizeOcrRegion(state, region) {
   const sourceCanvas = state.shell.querySelector('canvas');
   if (!sourceCanvas) throw new Error('页面图像尚未准备好');
 
-  const shellWidth = state.shell.clientWidth;
-  const shellHeight = state.shell.clientHeight;
-  const scaleX = sourceCanvas.width / shellWidth;
-  const scaleY = sourceCanvas.height / shellHeight;
-  const sourceX = Math.max(0, Math.floor(region.left * scaleX));
-  const sourceY = Math.max(0, Math.floor(region.top * scaleY));
-  const sourceWidth = Math.max(1, Math.min(sourceCanvas.width - sourceX, Math.ceil(region.width * scaleX)));
-  const sourceHeight = Math.max(1, Math.min(sourceCanvas.height - sourceY, Math.ceil(region.height * scaleY)));
-
-  const desiredBoost = sourceWidth < 1200 ? Math.min(2, 1200 / sourceWidth) : 1;
-  const maxDimensionFactor = 3200 / Math.max(sourceWidth, sourceHeight);
-  const maxPixelFactor = Math.sqrt(MAX_OCR_CROP_PIXELS / (sourceWidth * sourceHeight));
-  const outputFactor = Math.max(0.25, Math.min(desiredBoost, maxDimensionFactor, maxPixelFactor));
-  const cropCanvas = document.createElement('canvas');
-  cropCanvas.width = Math.max(1, Math.round(sourceWidth * outputFactor));
-  cropCanvas.height = Math.max(1, Math.round(sourceHeight * outputFactor));
-  const cropContext = cropCanvas.getContext('2d', { alpha: false });
-  cropContext.fillStyle = '#ffffff';
-  cropContext.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
-  cropContext.imageSmoothingEnabled = true;
-  cropContext.imageSmoothingQuality = 'high';
-  cropContext.drawImage(
-    sourceCanvas,
-    sourceX,
-    sourceY,
-    sourceWidth,
-    sourceHeight,
-    0,
-    0,
-    cropCanvas.width,
-    cropCanvas.height
+  const sourceRect = mapRegionToSource(
+    region,
+    sourceCanvas.width,
+    sourceCanvas.height,
+    state.shell.clientWidth,
+    state.shell.clientHeight
   );
+  const cropCanvas = drawOcrCrop(sourceCanvas, sourceRect, calculateOcrCropSize(sourceRect.width, sourceRect.height));
 
   setStatus('正在启动本地 OCR…', '', 0);
-  if (state.renderGeneration !== generation) {
-    state.selection.remove();
-    return;
-  }
-  let result;
+  let text;
   try {
-    result = await recognizeOcrWithRecovery(cropCanvas);
+    text = await ocrEngine.recognize(cropCanvas, {
+      onRetry: (attempt) => setStatus(
+        attempt === 0 ? 'OCR 首次识别失败，正在自动重试…' : 'OCR 重试失败',
+        attempt === 0 ? '' : 'error',
+        0
+      ),
+    });
   } finally {
     releaseCanvas(cropCanvas);
   }
@@ -946,7 +915,6 @@ async function recognizeOcrRegion(state, region) {
   state.selection.remove();
   if (state.renderGeneration !== generation) return;
 
-  const text = normalizeOcrText(result?.data?.text || '');
   if (!text) {
     setStatus('这个区域没有识别到英文文字，请尝试放大页面后重新框选', 'error', 6000);
     return;
@@ -980,158 +948,6 @@ async function recognizeOcrRegion(state, region) {
   setStatus(`OCR 完成 · 已识别 ${text.length} 个字符`);
 }
 
-async function recognizeOcrWithRecovery(canvas) {
-  let lastError;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    let worker;
-    try {
-      worker = await getOcrWorker();
-      const { PSM } = Tesseract;
-      return await withOcrTimeout(
-        recognizeOcrCanvasByLayout(worker, canvas, PSM),
-        OCR_RECOGNITION_TIMEOUT_MS
-      );
-    } catch (error) {
-      lastError = error;
-      setStatus(attempt === 0 ? 'OCR 首次识别失败，正在自动重试…' : 'OCR 重试失败', attempt === 0 ? '' : 'error', 0);
-      await resetOcrWorker(worker);
-    }
-  }
-  throw lastError || new Error('OCR 识别失败');
-}
-
-async function recognizeOcrCanvasByLayout(worker, canvas, PSM) {
-  const layout = inspectCanvasTextLayout(canvas, PSM);
-  if (layout.lineRegions.length >= 2) {
-    const lineTexts = [];
-    for (const region of layout.lineRegions) {
-      const lineCanvas = createOcrLineCanvas(canvas, region);
-      try {
-        await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE });
-        const result = await worker.recognize(lineCanvas);
-        lineTexts.push(normalizeOcrLine(result?.data?.text || ''));
-      } finally {
-        releaseCanvas(lineCanvas);
-      }
-    }
-    const recognizedLines = lineTexts.filter(Boolean);
-    if (recognizedLines.length >= Math.ceil(layout.lineRegions.length * 0.6)) {
-      return { data: { text: recognizedLines.join('\n') } };
-    }
-  }
-
-  await worker.setParameters({ tessedit_pageseg_mode: layout.mode });
-  return worker.recognize(canvas);
-}
-
-function createOcrLineCanvas(sourceCanvas, region) {
-  const textHeight = Math.max(1, region.textBottom - region.textTop);
-  const boost = Math.max(1, Math.min(2.5, 48 / textHeight));
-  const dimensionLimit = 3200 / Math.max(region.width, region.height);
-  const scale = Math.max(1, Math.min(boost, dimensionLimit));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(region.width * scale));
-  canvas.height = Math.max(1, Math.round(region.height * scale));
-  const context = canvas.getContext('2d', { alpha: false });
-  context.fillStyle = '#ffffff';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(
-    sourceCanvas,
-    region.left,
-    region.top,
-    region.width,
-    region.height,
-    0,
-    0,
-    canvas.width,
-    canvas.height
-  );
-  return canvas;
-}
-
-function normalizeOcrLine(text) {
-  return String(text).replace(/[\r\n\t ]+/g, ' ').trim();
-}
-
-function withOcrTimeout(promise, timeoutMs) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error('OCR 识别超时')), timeoutMs);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
-
-async function resetOcrWorker(expectedWorker) {
-  clearTimeout(ocrIdleTimer);
-  ocrIdleTimer = null;
-  const worker = expectedWorker || ocrWorker;
-  if (!expectedWorker || ocrWorker === expectedWorker) {
-    ocrWorker = null;
-    ocrWorkerPromise = null;
-  }
-  try { await worker?.terminate(); } catch (_) {}
-}
-
-function normalizeOcrText(text) {
-  return text
-    .replace(/\r/g, '')
-    .split('\n')
-    .map((line) => line.replace(/[\t ]+/g, ' ').trim())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-async function getOcrWorker() {
-  clearTimeout(ocrIdleTimer);
-  ocrIdleTimer = null;
-  if (ocrWorkerPromise) return ocrWorkerPromise;
-  const { createWorker, OEM, PSM } = Tesseract;
-  ocrWorkerPromise = createWorker('eng', OEM.LSTM_ONLY, {
-    workerPath: new URL('worker.min.js', OCR_ROOT).href,
-    // Chrome 扩展固定使用已校验的 SIMD LSTM 核心，避免旧版 Relaxed SIMD 截断文件的缓存与自动选择。
-    corePath: OCR_CORE_URL,
-    langPath: new URL('lang', OCR_ROOT).href,
-    workerBlobURL: false,
-    cacheMethod: 'none',
-    gzip: true,
-    logger: updateOcrProgress,
-    errorHandler: (error) => {
-      console.error('[Word Explainer PDF OCR]', formatOcrError(error, 'Tesseract Worker 返回了未知错误'));
-    },
-  }).then(async (worker) => {
-    ocrWorker = worker;
-    await worker.setParameters({
-      tessedit_pageseg_mode: PSM.AUTO,
-      preserve_interword_spaces: '1',
-      user_defined_dpi: '300',
-    });
-    return worker;
-  }).catch((error) => {
-    ocrWorkerPromise = null;
-    ocrWorker = null;
-    throw new Error(formatOcrError(error, '无法启动本地 OCR 引擎'));
-  });
-  return ocrWorkerPromise;
-}
-
-function scheduleOcrWorkerShutdown() {
-  clearTimeout(ocrIdleTimer);
-  ocrIdleTimer = setTimeout(async () => {
-    if (ocrBusy) {
-      scheduleOcrWorkerShutdown();
-      return;
-    }
-    const worker = ocrWorker;
-    ocrWorker = null;
-    ocrWorkerPromise = null;
-    ocrIdleTimer = null;
-    try { await worker?.terminate(); } catch (_) {}
-  }, OCR_IDLE_TIMEOUT_MS);
-}
-
 function updateOcrProgress(message) {
   const percentage = Number.isFinite(message?.progress) ? Math.round(message.progress * 100) : 0;
   const labels = {
@@ -1143,22 +959,6 @@ function updateOcrProgress(message) {
   };
   const label = labels[message?.status] || '正在进行本地 OCR';
   setStatus(`${label}${percentage ? ` ${percentage}%` : '…'}`, '', 0);
-}
-
-function formatOcrError(error, fallback) {
-  const candidates = [
-    typeof error === 'string' ? error : '',
-    typeof error?.message === 'string' ? error.message : '',
-    typeof error?.error?.message === 'string' ? error.error.message : '',
-    typeof error?.reason === 'string' ? error.reason : '',
-  ];
-  const message = candidates.find((value) => value.trim())?.trim();
-  if (message) return message.slice(0, 600);
-  try {
-    const serialized = JSON.stringify(error);
-    if (serialized && serialized !== '{}') return serialized.slice(0, 600);
-  } catch (_) {}
-  return fallback;
 }
 
 function clamp(value, min, max) {
@@ -1282,12 +1082,7 @@ window.addEventListener('resize', () => {
 });
 
 window.addEventListener('pagehide', () => {
-  clearTimeout(ocrIdleTimer);
-  ocrIdleTimer = null;
-  const worker = ocrWorker;
-  ocrWorker = null;
-  ocrWorkerPromise = null;
-  try { worker?.terminate(); } catch (_) {}
+  ocrEngine.shutdown();
 });
 
 chrome.storage.local.get({ pdfToolbarCollapsed: false }, ({ pdfToolbarCollapsed }) => {

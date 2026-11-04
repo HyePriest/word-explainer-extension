@@ -15,14 +15,20 @@ const {
   extractSseEvents,
   getOutputTokenLimit,
   isRetryableStatus,
+  normalizeModel,
 } = require('../background-core.js');
 const {
   analyzeTextLines,
+  calculateOcrCropSize,
   chooseOcrPageSegmentation,
   getTextLineRegions,
+  mapRegionToSource,
+  normalizeOcrText,
 } = require('../ocr-layout.js');
 const {
+  escapeHtml,
   normalizeExplanationMarkdown,
+  parseMarkdown,
 } = require('../output-formatting.js');
 
 let passed = 0;
@@ -259,6 +265,57 @@ test('划词按钮在四角及窄窗口内保持可见，弹跳时也不越界�
         }
       }
     }
+  }
+});
+
+test('Markdown 行内格式不跨行，未闭合的粗体不会吞掉后续段落', () => {
+  assert.equal(
+    parseMarkdown('**未闭合\n下一段 **粗体**'),
+    '<p>**未闭合</p><p>下一段 <strong>粗体</strong></p>'
+  );
+  assert.equal(parseMarkdown('* 列表项\n* 第二项'), '<ul><li>列表项</li><li>第二项</li></ul>');
+  assert.equal(parseMarkdown('2 * 3 * 4'), '<p>2 * 3 * 4</p>');
+  assert.equal(parseMarkdown('<img src=x onerror=alert(1)>'), '<p>&lt;img src=x onerror=alert(1)&gt;</p>');
+  assert.equal(escapeHtml(`a"b'c`), 'a&quot;b&#39;c');
+});
+
+test('Markdown 表格保留空单元格，列不会错位', () => {
+  const html = parseMarkdown('| a | b | c |\n|---|---|---|\n| 1 |  | 3 |\n');
+  assert.equal(html.includes('<tr><td>1</td><td></td><td>3</td></tr>'), true);
+});
+
+test('模型设置统一规范化，旧版 reasoner 迁移到 V4 Pro', () => {
+  assert.equal(normalizeModel('deepseek-v4-pro'), 'deepseek-v4-pro');
+  assert.equal(normalizeModel('deepseek-reasoner'), 'deepseek-v4-pro');
+  assert.equal(normalizeModel('deepseek-v4-flash'), 'deepseek-v4-flash');
+  assert.equal(normalizeModel(undefined), 'deepseek-v4-flash');
+  assert.equal(normalizeModel('gpt-x'), 'deepseek-v4-flash');
+});
+
+test('OCR 裁剪尺寸放大小图、限制大图像素，区域映射不越界', () => {
+  const small = calculateOcrCropSize(300, 60);
+  assert.deepEqual(small, { width: 600, height: 120 });
+  const huge = calculateOcrCropSize(5000, 4000, 6_000_000);
+  assert.ok(huge.width <= 3200 && huge.height <= 3200);
+  assert.ok(huge.width * huge.height <= 6_000_000 * 1.01);
+
+  // 2 倍设备像素比的截图
+  const mapped = mapRegionToSource({ left: 10, top: 20, width: 100, height: 50 }, 2000, 1200, 1000, 600);
+  assert.deepEqual(mapped, { x: 20, y: 40, width: 200, height: 100 });
+  const edge = mapRegionToSource({ left: 990, top: 590, width: 50, height: 50 }, 2000, 1200, 1000, 600);
+  assert.ok(edge.x + edge.width <= 2000 && edge.y + edge.height <= 1200);
+});
+
+test('OCR 文本规范化合并空白并压缩多余空行', () => {
+  assert.equal(normalizeOcrText(' Hello \t world \r\n\n\n\nNext   line '), 'Hello world\n\nNext line');
+  assert.equal(normalizeOcrText(undefined), '');
+});
+
+test('内容脚本在 content.js 之前载入全部依赖', () => {
+  const scripts = manifest.content_scripts[0].js;
+  assert.equal(scripts.at(-1), 'content.js');
+  for (const dependency of ['positioning.js', 'ocr-layout.js', 'output-formatting.js', 'shortcuts.js', 'theme.js']) {
+    assert.ok(scripts.includes(dependency), dependency);
   }
 });
 

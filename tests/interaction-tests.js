@@ -11,7 +11,7 @@ const root = path.resolve(__dirname, '..');
 const fixture = `<!doctype html><html lang="en"><meta charset="utf-8">
 <style>body{margin:0;font:22px/1.6 sans-serif;min-height:1800px}p{margin:0}#word{position:absolute;left:2px;top:220px}#player{position:absolute;left:220px;top:340px;width:360px;height:160px;background:#222;color:white;user-select:none}#blank{position:absolute;left:10px;top:410px;width:140px;height:90px}textarea{position:absolute;left:20px;top:540px}</style>
 <p id="word">Extraordinary</p><div id="player" class="bpx-player-container"><video></video><div id="overlay">Video overlay</div></div><div id="blank"></div><textarea id="search">The evening light fell softly across the page.</textarea>
-<script src="/positioning.js"></script><script src="/output-formatting.js"></script><script src="/shortcuts.js"></script><script src="/theme.js"></script><script src="/content.js"></script></html>`;
+<script src="/positioning.js"></script><script src="/ocr-layout.js"></script><script src="/output-formatting.js"></script><script src="/shortcuts.js"></script><script src="/theme.js"></script><script src="/content.js"></script></html>`;
 const server = http.createServer((req, res) => {
   const name = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
   if (name === '/fixture') { res.setHeader('Content-Type', 'text/html'); res.end(fixture); return; }

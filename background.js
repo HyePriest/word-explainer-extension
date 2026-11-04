@@ -1,24 +1,29 @@
-importScripts('background-core.js', 'vocabulary-store.js');
+// ============================================================
+//  background.js — Service Worker (Manifest V3)
+//  负责：读取设置 → 调用 DeepSeek API → 流式推送解释结果；
+//        区域 OCR 截图与 Offscreen 识别；生词本读写。
+// ============================================================
+
+importScripts('background-core.js', 'output-formatting.js', 'vocabulary-store.js');
 
 const {
+  DEFAULT_MODEL,
   ExpiringLruCache,
   buildCacheKey,
   buildExplanationUserPayload,
   extractSseEvents,
   getOutputTokenLimit,
   isRetryableStatus,
+  normalizeInputType,
+  normalizeMode,
+  normalizeModel,
+  normalizeSourceKind,
 } = WordExplainerBackgroundCore;
-
-// ============================================================
-//  background.js — Service Worker (Manifest V3)
-//  负责：读取设置 → 调用 DeepSeek API → 流式推送解释结果
-// ============================================================
+const { MAX_INPUT_CHARACTERS } = WordExplainerOutputFormatting;
 
 const DEEPSEEK_CONFIG = {
   apiUrl: 'https://api.deepseek.com/chat/completions',
-  defaultModel: 'deepseek-v4-flash',
   requestTimeoutMs: 90_000,
-  maxInputCharacters: 20_000,
 };
 
 const OCR_OFFSCREEN_PATH = 'ocr/offscreen.html';
@@ -112,7 +117,7 @@ chrome.runtime.onConnect.addListener((port) => {
 
     controller?.abort();
     controller = new AbortController();
-    handleExplain(port, msg.text, msg.mode, msg.inputType, msg.sourceKind, controller).catch(() => {});
+    handleExplain(port, msg, controller).catch(() => {});
   });
 
   port.onDisconnect.addListener(() => {
@@ -123,46 +128,41 @@ chrome.runtime.onConnect.addListener((port) => {
 
 // _execute_action 由浏览器直接打开弹窗，在新标签页上也有效。
 
+// 每个消息类型：run 返回 Promise；fallback 为失败时的默认提示。
+// raw 为 true 时直接把 run 的结果作为响应（区域 OCR 快捷键沿用页面返回的结构）。
+const MESSAGE_HANDLERS = {
+  PAGE_OCR_SHORTCUT_TRIGGER: {
+    run: (_message, sender) => startPageOcrFromPageShortcut(sender),
+    fallback: '无法启动区域 OCR',
+    raw: true,
+  },
+  INJECT_CONTENT_SCRIPT: {
+    run: (message) => injectContentScript(message.tabId),
+    fallback: '无法在当前页面启动插件',
+  },
+  PAGE_OCR_CAPTURE: {
+    run: (_message, sender) => capturePageForOcr(sender),
+    fallback: '无法截取当前页面',
+  },
+  PAGE_OCR_RECOGNIZE: {
+    run: (message) => recognizePageOcrImage(message.imageDataUrl),
+    fallback: '本地 OCR 识别失败',
+  },
+  VOCAB_LIST: { run: () => VocabularyStore.list(), fallback: '生词本操作失败' },
+  VOCAB_ADD: { run: (message) => VocabularyStore.add(message.payload), fallback: '生词本操作失败' },
+  VOCAB_REMOVE: { run: (message) => VocabularyStore.remove(message.payload), fallback: '生词本操作失败' },
+  VOCAB_STATUS: { run: (message) => VocabularyStore.status(message.word), fallback: '生词本操作失败' },
+  VOCAB_SET_ORGANIZED: {
+    run: (message) => VocabularyStore.setOrganized(message.ids, !!message.organized),
+    fallback: '生词本操作失败',
+  },
+  VOCAB_DELETE: { run: (message) => VocabularyStore.deleteMany(message.ids), fallback: '生词本操作失败' },
+  VOCAB_IMPORT_MERGE: { run: (message) => VocabularyStore.importMerge(message.data), fallback: '生词本操作失败' },
+};
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type === 'PAGE_OCR_SHORTCUT_TRIGGER') {
-    startPageOcrFromPageShortcut(sender)
-      .then((result) => sendResponse(result))
-      .catch((error) => sendResponse({
-        ok: false,
-        error: formatRuntimeError(error, '无法启动区域 OCR'),
-      }));
-    return true;
-  }
-
-  if (message?.type === 'INJECT_CONTENT_SCRIPT') {
-    injectContentScript(message.tabId)
-      .then(() => sendResponse({ ok: true }))
-      .catch((error) => sendResponse({
-        ok: false,
-        error: formatRuntimeError(error, '无法在当前页面启动插件'),
-      }));
-    return true;
-  }
-
-  if (message?.type === 'PAGE_OCR_CAPTURE') {
-    capturePageForOcr(sender)
-      .then((result) => sendResponse({ ok: true, result }))
-      .catch((error) => sendResponse({
-        ok: false,
-        error: formatRuntimeError(error, '无法截取当前页面'),
-      }));
-    return true;
-  }
-
-  if (message?.type === 'PAGE_OCR_RECOGNIZE') {
-    recognizePageOcrImage(message.imageDataUrl)
-      .then((result) => sendResponse({ ok: true, result }))
-      .catch((error) => sendResponse({
-        ok: false,
-        error: formatRuntimeError(error, '本地 OCR 识别失败'),
-      }));
-    return true;
-  }
+  // 只处理本扩展自身（内容脚本、扩展页面）发来的消息。
+  if (sender.id !== chrome.runtime.id) return false;
 
   if (message?.type === 'OCR_OFFSCREEN_IDLE' && sender.url === chrome.runtime.getURL(OCR_OFFSCREEN_PATH)) {
     if (activeOffscreenOcrRequests === 0) {
@@ -171,23 +171,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
-  const handlers = {
-    VOCAB_LIST: () => VocabularyStore.list(),
-    VOCAB_ADD: () => VocabularyStore.add(message.payload),
-    VOCAB_REMOVE: () => VocabularyStore.remove(message.payload),
-    VOCAB_STATUS: () => VocabularyStore.status(message.word),
-    VOCAB_SET_ORGANIZED: () => VocabularyStore.setOrganized(message.ids, !!message.organized),
-    VOCAB_DELETE: () => VocabularyStore.deleteMany(message.ids),
-    VOCAB_IMPORT_MERGE: () => VocabularyStore.importMerge(message.data),
-  };
-  const handler = handlers[message?.type];
+  const handler = Object.hasOwn(MESSAGE_HANDLERS, message?.type) ? MESSAGE_HANDLERS[message.type] : null;
   if (!handler) return false;
 
-  handler()
-    .then((result) => sendResponse({ ok: true, result }))
+  Promise.resolve()
+    .then(() => handler.run(message, sender))
+    .then((result) => sendResponse(handler.raw ? result : { ok: true, result }))
     .catch((error) => sendResponse({
       ok: false,
-      error: formatRuntimeError(error, '生词本操作失败'),
+      error: formatRuntimeError(error, handler.fallback),
     }));
   return true;
 });
@@ -203,14 +195,20 @@ function formatRuntimeError(error, fallback) {
   }
 }
 
+// 与 manifest 中声明的内容脚本保持同一份列表，避免补注入时漏掉依赖。
+function getContentScriptFiles() {
+  return chrome.runtime.getManifest().content_scripts?.[0]?.js || [];
+}
+
 async function injectContentScript(tabId) {
   if (!Number.isInteger(tabId)) throw new Error('没有找到当前标签页');
   if (!chrome.scripting?.executeScript) {
     throw new Error('当前浏览器无法补注入脚本，请刷新这个标签页后重试');
   }
+  // 只注入顶层框架：区域 OCR 以整个标签页截图为准。
   await chrome.scripting.executeScript({
     target: { tabId },
-    files: ['positioning.js', 'output-formatting.js', 'shortcuts.js', 'theme.js', 'content.js'],
+    files: getContentScriptFiles(),
   });
 }
 
@@ -226,6 +224,8 @@ async function startPageOcrFromPageShortcut(sender) {
   const request = {
     type: 'START_PAGE_OCR_V3',
     targetUrl: extensionPage ? sender.url : '',
+    // 多个扩展页面可能有相同 URL（例如打开本地 PDF 的阅读器），用标签页 ID 精确定位。
+    targetTabId: tabId,
     ocrProtocol: 3,
     imageDataUrl,
   };
@@ -276,9 +276,10 @@ async function recognizePageOcrImage(imageDataUrl) {
   if (imageDataUrl.length > MAX_OCR_IMAGE_DATA_LENGTH) {
     throw new Error('框选区域过大，请缩小范围后重试');
   }
-  await ensureOcrOffscreenDocument();
+  // 先登记请求再确保文档存在，防止 Offscreen 的空闲通知在两步之间把文档关掉。
   activeOffscreenOcrRequests += 1;
   try {
+    await ensureOcrOffscreenDocument();
     const responsePromise = chrome.runtime.sendMessage({
       target: 'ocr-offscreen',
       type: 'OCR_OFFSCREEN_RECOGNIZE',
@@ -294,14 +295,11 @@ async function recognizePageOcrImage(imageDataUrl) {
 }
 
 async function getSettings() {
-  const { apiKey, model: storedModel } = await chrome.storage.local.get({
+  const { apiKey, model } = await chrome.storage.local.get({
     apiKey: '',
-    model: DEEPSEEK_CONFIG.defaultModel,
+    model: DEFAULT_MODEL,
   });
-  const model = storedModel === 'deepseek-v4-pro' || storedModel === 'deepseek-reasoner'
-    ? 'deepseek-v4-pro'
-    : DEEPSEEK_CONFIG.defaultModel;
-  return { apiKey, model };
+  return { apiKey: typeof apiKey === 'string' ? apiKey.trim() : '', model: normalizeModel(model) };
 }
 
 function postIfConnected(port, message) {
@@ -313,14 +311,14 @@ function postIfConnected(port, message) {
   }
 }
 
-async function handleExplain(port, rawText, rawMode, rawInputType, rawSourceKind, controller) {
-  const text = typeof rawText === 'string' ? rawText.trim() : '';
-  const mode = rawMode === 'EN' ? 'EN' : 'ZH';
-  const inputType = ['WORD', 'PHRASE', 'PASSAGE'].includes(rawInputType) ? rawInputType : 'PASSAGE';
-  const sourceKind = String(rawSourceKind || '').toUpperCase() === 'OCR' ? 'OCR' : 'SELECTION';
+async function handleExplain(port, message, controller) {
+  const text = typeof message.text === 'string' ? message.text.trim() : '';
+  const mode = normalizeMode(message.mode);
+  const inputType = normalizeInputType(message.inputType);
+  const sourceKind = normalizeSourceKind(message.sourceKind);
 
-  if (!text || text.length > DEEPSEEK_CONFIG.maxInputCharacters) {
-    postIfConnected(port, { type: 'ERROR', message: `选中文字为空或超过 ${DEEPSEEK_CONFIG.maxInputCharacters} 个字符` });
+  if (!text || text.length > MAX_INPUT_CHARACTERS) {
+    postIfConnected(port, { type: 'ERROR', message: `选中文字为空或超过 ${MAX_INPUT_CHARACTERS} 个字符` });
     return;
   }
 
@@ -338,7 +336,8 @@ async function handleExplain(port, rawText, rawMode, rawInputType, rawSourceKind
       return;
     }
 
-    const completedText = await streamFromDeepSeek(port, text, mode, inputType, sourceKind, apiKey, model, controller.signal);
+    const request = { text, mode, inputType, sourceKind, apiKey, model };
+    const completedText = await streamFromDeepSeek(port, request, controller.signal);
     explanationCache.set(cacheKey, completedText);
     if (!controller.signal.aborted) postIfConnected(port, { type: 'DONE' });
   } catch (err) {
@@ -357,38 +356,25 @@ async function handleExplain(port, rawText, rawMode, rawInputType, rawSourceKind
   }
 }
 
-function buildRequestBody(model, systemPrompt, text, inputType, sourceKind) {
-  const body = {
+function buildRequestBody({ model, mode, text, inputType, sourceKind }) {
+  return {
     model,
     messages: [
-      { role: 'system', content: systemPrompt },
+      { role: 'system', content: mode === 'EN' ? PROMPT_EN : PROMPT_ZH },
       { role: 'user', content: JSON.stringify(buildExplanationUserPayload(inputType, text, sourceKind)) },
     ],
     stream: true,
     max_tokens: getOutputTokenLimit(inputType, text),
+    // 翻译与词典解释不需要额外推理，两个 V4 模型都使用非思考模式。
+    thinking: { type: 'disabled' },
   };
-
-  // 翻译与词典解释不需要额外推理，两个 V4 模型都使用非思考模式。
-  body.thinking = { type: 'disabled' };
-
-  return body;
 }
 
-async function streamFromDeepSeek(port, text, mode, inputType, sourceKind, apiKey, model, signal) {
+async function streamFromDeepSeek(port, request, signal) {
   let emittedContent = false;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      return await streamDeepSeekAttempt(
-        port,
-        text,
-        mode,
-        inputType,
-        sourceKind,
-        apiKey,
-        model,
-        signal,
-        () => { emittedContent = true; }
-      );
+      return await streamDeepSeekAttempt(port, request, signal, () => { emittedContent = true; });
     } catch (error) {
       if (signal.aborted) throw error;
       const retryable = !emittedContent && (error?.retryable === true || error instanceof TypeError);
@@ -399,16 +385,14 @@ async function streamFromDeepSeek(port, text, mode, inputType, sourceKind, apiKe
   throw new Error('API 请求失败，请稍后重试');
 }
 
-async function streamDeepSeekAttempt(port, text, mode, inputType, sourceKind, apiKey, model, signal, markContentEmitted) {
-  const systemPrompt = mode === 'EN' ? PROMPT_EN : PROMPT_ZH;
-
+async function streamDeepSeekAttempt(port, request, signal, markContentEmitted) {
   const response = await fetch(DEEPSEEK_CONFIG.apiUrl, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${request.apiKey}`,
     },
-    body: JSON.stringify(buildRequestBody(model, systemPrompt, text, inputType, sourceKind)),
+    body: JSON.stringify(buildRequestBody(request)),
     signal,
   });
 

@@ -7,10 +7,24 @@
   'use strict';
 
   const { calculatePopoverPlacement, calculateTriggerOrigin, rectanglesOverlap } = WordExplainerPositioning;
-  const { normalizeExplanationMarkdown, classifyInput, parseMarkdown } = WordExplainerOutputFormatting;
+  const {
+    MAX_INPUT_CHARACTERS,
+    classifyInput,
+    escapeHtml,
+    normalizeExplanationMarkdown,
+    parseMarkdown,
+  } = WordExplainerOutputFormatting;
   const { isPageOcrShortcut } = WordExplainerShortcuts;
+  const {
+    DEFAULT_MAX_OCR_CROP_PIXELS,
+    calculateOcrCropSize,
+    drawOcrCrop,
+    mapRegionToSource,
+    normalizeOcrText,
+  } = WordExplainerOcrLayout;
 
-  const CONTENT_BUILD = '2.5.10';
+  // 补注入时，同版本脚本已在运行则跳过；旧版本的界面会被替换。
+  const CONTENT_BUILD = chrome.runtime.getManifest?.().version || '';
   const previousUiHost = document.getElementById('we-extension-root');
   if (previousUiHost?.dataset.weContentBuild === CONTENT_BUILD && previousUiHost.shadowRoot) return;
   previousUiHost?.remove();
@@ -43,8 +57,15 @@
   let selectionRevision = 0;
   let resolveSettingsReady;
   const settingsReady = new Promise((resolve) => { resolveSettingsReady = resolve; });
-  const MAX_INPUT_CHARACTERS = 20_000;
-  const MAX_PAGE_OCR_PIXELS = 6_000_000;
+  const isExtensionPage = location.protocol === 'chrome-extension:';
+  const isTopFrame = window === window.top;
+  // 扩展页面（PDF 阅读器、生词本）可能同时打开多个且 URL 相同，用标签页 ID 区分区域 OCR 的目标。
+  let ownTabId = null;
+  if (isExtensionPage && chrome.tabs?.getCurrent) {
+    chrome.tabs.getCurrent((tab) => {
+      if (!chrome.runtime.lastError && Number.isInteger(tab?.id)) ownTabId = tab.id;
+    });
+  }
 
   // 将插件 UI 放进独立 Shadow DOM，避免网页样式、body 定位和变换干扰。
   function createUiRoot() {
@@ -478,37 +499,21 @@
   }, true);
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (message?.targetUrl && message.targetUrl !== location.href) return;
-    if (message?.type === 'TRANSLATE_SELECTION') {
-      const ok = translateCurrentSelection();
-      sendResponse?.({ ok, message: ok ? '' : '当前页面没有可翻译的选中文字' });
-      return;
-    }
-    if (message?.type === 'START_PAGE_OCR_V3' || message?.type === 'START_PAGE_OCR_V2') {
-      settingsReady.then(() => {
-        const result = startPageOcr(message.imageDataUrl);
-        sendResponse?.({ ...result, ocrProtocol: 3 });
-      });
-      return true;
-    }
+    if (message?.type !== 'START_PAGE_OCR_V3' || !isPageOcrTarget(message)) return;
+    settingsReady.then(() => {
+      const result = startPageOcr(message.imageDataUrl);
+      sendResponse?.({ ...result, ocrProtocol: 3 });
+    });
+    return true;
   });
 
-  function translateCurrentSelection() {
-    if (!extensionEnabled) return false;
-    const selected = readSelection([]);
-    const text = selected?.text || '';
-    if (!text || text.length > MAX_INPUT_CHARACTERS || isPrimarilyChineseText(text)) return false;
-    const range = selected.range;
-    const rect = selected.rect || {
-      left: window.innerWidth / 2,
-      right: window.innerWidth / 2,
-      top: window.innerHeight / 2,
-      bottom: window.innerHeight / 2,
-      width: 0,
-      height: 0,
-    };
-    dismissTrigger();
-    showPopover(text, rect, 'ZH', buildVocabularyPayload(text, range, selected.context ? { context: selected.context } : {}), range);
+  // 区域 OCR 以整个标签页的截图为准，只能在顶层框架中运行。
+  function isPageOcrTarget(message) {
+    if (!isTopFrame) return false;
+    if (message.targetUrl && message.targetUrl !== location.href) return false;
+    if (isExtensionPage && ownTabId !== null && Number.isInteger(message.targetTabId)) {
+      return message.targetTabId === ownTabId;
+    }
     return true;
   }
 
@@ -669,7 +674,7 @@
     if (!response?.ok) throw new Error(response?.error || '本地 OCR 识别失败');
     if (!session.active || pageOcrSession !== session) return;
 
-    const text = normalizePageOcrText(response.result?.text || '');
+    const text = normalizeOcrText(response.result?.text || '');
     if (!text) throw new Error('这个区域没有识别到英文文字，请框得更紧或放大页面后重试');
     session.active = false;
     pageOcrSession = null;
@@ -697,59 +702,28 @@
 
   async function cropPageOcrImage(dataUrl, region, viewport) {
     const image = await loadCapturedImage(dataUrl);
-    const scaleX = image.naturalWidth / Math.max(1, viewport.width);
-    const scaleY = image.naturalHeight / Math.max(1, viewport.height);
-    const sourceX = Math.max(0, Math.floor(region.left * scaleX));
-    const sourceY = Math.max(0, Math.floor(region.top * scaleY));
-    const sourceWidth = Math.max(1, Math.min(image.naturalWidth - sourceX, Math.ceil(region.width * scaleX)));
-    const sourceHeight = Math.max(1, Math.min(image.naturalHeight - sourceY, Math.ceil(region.height * scaleY)));
-    const desiredBoost = sourceWidth < 1200 ? Math.min(2, 1200 / sourceWidth) : 1;
-    const maxDimensionFactor = 3200 / Math.max(sourceWidth, sourceHeight);
-    const maxPixelFactor = Math.sqrt(MAX_PAGE_OCR_PIXELS / (sourceWidth * sourceHeight));
-    const outputFactor = Math.max(0.25, Math.min(desiredBoost, maxDimensionFactor, maxPixelFactor));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(sourceWidth * outputFactor));
-    canvas.height = Math.max(1, Math.round(sourceHeight * outputFactor));
-    const context = canvas.getContext('2d', { alpha: false });
-    context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = 'high';
-    context.drawImage(
-      image,
-      sourceX,
-      sourceY,
-      sourceWidth,
-      sourceHeight,
-      0,
-      0,
-      canvas.width,
-      canvas.height
-    );
-    const cropped = canvas.toDataURL('image/png');
-    canvas.width = 0;
-    canvas.height = 0;
-    image.src = '';
-    return cropped;
-  }
-
-  function normalizePageOcrText(text) {
-    return String(text)
-      .replace(/\r/g, '')
-      .split('\n')
-      .map((line) => line.replace(/[\t ]+/g, ' ').trim())
-      .join('\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+    try {
+      const sourceRect = mapRegionToSource(region, image.naturalWidth, image.naturalHeight, viewport.width, viewport.height);
+      const canvas = drawOcrCrop(
+        image,
+        sourceRect,
+        calculateOcrCropSize(sourceRect.width, sourceRect.height, DEFAULT_MAX_OCR_CROP_PIXELS)
+      );
+      const cropped = canvas.toDataURL('image/png');
+      canvas.width = 0;
+      canvas.height = 0;
+      return cropped;
+    } finally {
+      image.src = '';
+    }
   }
 
   function buildPageOcrSource() {
-    const internalPage = location.protocol === 'chrome-extension:';
     const title = document.getElementById('document-title')?.textContent?.trim()
       || document.title
       || location.hostname
       || '页面截图';
-    const url = internalPage ? '' : location.href.split('#')[0];
+    const url = isExtensionPage ? '' : location.href.split('#')[0];
     return {
       kind: 'ocr',
       title,
@@ -786,10 +760,6 @@
       pageOcrSession = null;
     }
     clearPageOcrStatus();
-  }
-
-  function clampNumber(value, min, max) {
-    return Math.min(max, Math.max(min, value));
   }
 
   // 窗口缩放时关闭
@@ -2033,22 +2003,11 @@
   }
 
   // ============================================================
-  //  Markdown 解析器
-  // ============================================================
-
-  function escapeHtml(str) {
-    return str
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
-  // ============================================================
   //  关闭 Popover
   // ============================================================
 
-  function dismissPopover() {
+  // animate 为 false 时立即移除（用于替换为新的翻译框）。
+  function dismissPopover({ animate = true } = {}) {
     dismissResultSelectionMenu();
     if (!currentPopover) return;
     cancelInertia();
@@ -2063,31 +2022,17 @@
     const popover = currentPopover;
     currentPopover = null;
     popover.__weStopAvoidance?.();
+    if (!animate) {
+      popover.remove();
+      return;
+    }
     popover.classList.add('we-exit');
-    popover.addEventListener('animationend', () => {
-      if (popover.parentNode) popover.parentNode.removeChild(popover);
-    }, { once: true });
-    setTimeout(() => {
-      if (popover.parentNode) popover.parentNode.removeChild(popover);
-    }, 400);
+    popover.addEventListener('animationend', () => popover.remove(), { once: true });
+    setTimeout(() => popover.remove(), 400);
   }
 
   function dismissPopoverSilent() {
-    dismissResultSelectionMenu();
-    if (!currentPopover) return;
-    cancelInertia();
-    if (currentUtterance) {
-      speechSynthesis.cancel();
-      currentUtterance = null;
-    }
-    if (currentPort) {
-      try { currentPort.disconnect(); } catch (_) {}
-      currentPort = null;
-    }
-    const el = currentPopover;
-    currentPopover = null;
-    el.__weStopAvoidance?.();
-    if (el.parentNode) el.parentNode.removeChild(el);
+    dismissPopover({ animate: false });
   }
 
   window.__wordExplainer = {
@@ -2096,14 +2041,7 @@
       if (!extensionEnabled) return { ok: false, message: '请先在插件设置中开启划词解释' };
       if (!text) return { ok: false, message: '没有识别到可翻译的文字' };
       if (text.length > MAX_INPUT_CHARACTERS) return { ok: false, message: `识别文字超过 ${MAX_INPUT_CHARACTERS} 个字符` };
-      const rect = options.rect || {
-        left: window.innerWidth / 2,
-        right: window.innerWidth / 2,
-        top: window.innerHeight / 2,
-        bottom: window.innerHeight / 2,
-        width: 0,
-        height: 0,
-      };
+      const rect = options.rect || makePointRect();
       const vocabularyPayload = options.vocabularyPayload || buildVocabularyPayload(text, null, {
         context: options.context,
         source: options.source,

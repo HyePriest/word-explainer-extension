@@ -5,6 +5,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  // 单次解释允许的最大输入长度；后台、网页划词和快速翻译共用。
+  const MAX_INPUT_CHARACTERS = 20_000;
+
   function isRedundantEnglishStatus(line) {
     const plain = String(line || '').replace(/\*\*/g, '').trim();
     return /^(?:语言|Language)\s*[：:]\s*(?:英语|英文|English)(?:\s*[（(][^\n]*[)）])?\s*$/iu.test(plain);
@@ -63,28 +66,39 @@
     return 'PASSAGE';
   }
 
-
   function escapeHtml(value) {
-    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function splitTableRow(line) {
+    // 去掉首尾的竖线后再拆分，保留中间的空单元格，避免列错位。
+    return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
   }
 
   function parseMarkdown(md) {
     let html = escapeHtml(md);
 
+    // 行内格式只在同一行内匹配。流式输出时未闭合的 ** 不能吞掉后续段落，
+    // 否则会生成跨 <p> 的错误嵌套。
     // 粗体
-    html = html.replace(/\*\*(.+?)\*\*/gs, '<strong>$1</strong>');
-    // 斜体
-    html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
+    html = html.replace(/\*\*([^\n]+?)\*\*/g, '<strong>$1</strong>');
+    // 斜体（不匹配列表开头的 "* "）
+    html = html.replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?!\w)/gm, '$1<em>$2</em>');
     // 行内代码
-    html = html.replace(/`(.+?)`/g, '<code>$1</code>');
+    html = html.replace(/`([^`\n]+?)`/g, '<code>$1</code>');
 
     // 表格预处理
     const tableRegex = /(\|.+\|\n\|[-:\s|]+\|\n)((?:\|.+\|\n?)+)/g;
     html = html.replace(tableRegex, (match, headerSep, dataLines) => {
-      const headers = headerSep.split('\n')[0].split('|').filter(c => c.trim()).map(c => c.trim());
-      const rows = dataLines.trim().split('\n').map(line => {
-        const cells = line.split('|').filter(c => c.trim()).map(c => c.trim());
-        return '<tr>' + cells.map(c => '<td>' + c + '</td>').join('') + '</tr>';
+      const headers = splitTableRow(headerSep.split('\n')[0]);
+      const rows = dataLines.trim().split('\n').map((line) => {
+        const cells = splitTableRow(line);
+        return '<tr>' + cells.map((c) => '<td>' + c + '</td>').join('') + '</tr>';
       }).join('');
       return '<table><thead><tr>' + headers.map(h => '<th>' + h + '</th>').join('') + '</tr></thead><tbody>' + rows + '</tbody></table>';
     });
@@ -138,7 +152,9 @@
   }
 
   return {
+    MAX_INPUT_CHARACTERS,
     classifyInput,
+    escapeHtml,
     parseMarkdown,
     isRedundantEnglishStatus,
     normalizeExplanationMarkdown,
