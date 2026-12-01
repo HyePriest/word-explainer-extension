@@ -1,10 +1,18 @@
 {
   "manifest_version": 3,
   "name": "划词解释 · Word Explainer",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "description": "多语言划词 AI 解释、拼写检查、朗读、PDF、区域 OCR 与生词整理工具",
-  "permissions": ["activeTab", "storage", "offscreen", "scripting"],
-  "host_permissions": ["<all_urls>"],
+  "permissions": [
+    "activeTab",
+    "storage",
+    "offscreen",
+    "scripting",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; worker-src 'self'"
   },
@@ -18,6 +26,18 @@
         "default": "Ctrl+Shift+X"
       },
       "description": "打开划词解释，粘贴文字快速翻译"
+    },
+    "explain-selection": {
+      "suggested_key": {
+        "default": "Alt+Q"
+      },
+      "description": "解释当前选中的文字（中文释义）"
+    },
+    "explain-selection-en": {
+      "suggested_key": {
+        "default": "Alt+W"
+      },
+      "description": "解释当前选中的文字（英英释义）"
     }
   },
   "background": {
@@ -25,8 +45,16 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["positioning.js", "output-formatting.js", "shortcuts.js", "theme.js", "content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "positioning.js",
+        "output-formatting.js",
+        "shortcuts.js",
+        "theme.js",
+        "content.js"
+      ],
       "run_at": "document_end",
       "all_frames": true,
       "match_about_blank": true
@@ -34,8 +62,12 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["popover.css"],
-      "matches": ["<all_urls>"]
+      "resources": [
+        "popover.css"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
     }
   ],
   "icons": {

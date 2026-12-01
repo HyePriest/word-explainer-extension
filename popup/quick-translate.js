@@ -104,8 +104,9 @@
   // 已安装扩展更新时，浏览器可能保留旧绑定或因冲突而未分配快捷键。
   chrome.commands.getAll().then((commands) => {
     const shortcut = commands.find((command) => command.name === '_execute_action')?.shortcut;
+    // 完整的快捷键列表在下方“快捷键”卡片；这里只在未分配时提醒。
     document.getElementById('launch-shortcut-hint').textContent = shortcut
-      ? `${shortcut} 打开 · Chrome 新标签页也能用`
-      : '快捷键未分配：请到扩展程序 → 键盘快捷键，设置“激活扩展程序”为 Ctrl+Shift+X';
+      ? ''
+      : '打开本窗口的快捷键未分配：点下方“快捷键 · 修改”，把“激活扩展程序”设为 Ctrl+Shift+X';
   }).catch(() => {});
 })();

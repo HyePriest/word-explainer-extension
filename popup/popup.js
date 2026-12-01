@@ -10,6 +10,8 @@ const apiKeyInput = document.getElementById('api-key');
 const keyStatus = document.getElementById('key-status');
 const showQuickSaveToggle = document.getElementById('show-quick-save');
 const ocrStatus = document.getElementById('ocr-status');
+const settingsDetails = document.getElementById('settings');
+const setupBanner = document.getElementById('setup-banner');
 
 function setStatus(element, message, type = '') {
   element.textContent = message;
@@ -40,9 +42,9 @@ themeSelect.addEventListener('change', async () => {
   }
 });
 
-chrome.storage.local.get({ enabled: false, model: DEFAULT_MODEL, apiKey: '', showQuickSave: false }, ({ enabled, model, apiKey, showQuickSave }) => {
-  toggle.checked = !!enabled;
-  statusText.textContent = enabled ? '已开启' : '已关闭';
+chrome.storage.local.get({ enabled: true, model: DEFAULT_MODEL, apiKey: '', showQuickSave: false }, ({ enabled, model, apiKey, showQuickSave }) => {
+  toggle.checked = enabled !== false;
+  statusText.textContent = toggle.checked ? '已开启' : '已关闭';
   showQuickSaveToggle.checked = !!showQuickSave;
 
   const normalizedModel = model === 'deepseek-v4-pro' || model === 'deepseek-reasoner'
@@ -51,12 +53,78 @@ chrome.storage.local.get({ enabled: false, model: DEFAULT_MODEL, apiKey: '', sho
   modelSelect.value = normalizedModel;
   if (model !== normalizedModel) chrome.storage.local.set({ model: normalizedModel });
 
-  if (apiKey) {
-    apiKeyInput.placeholder = `已保存 ····${apiKey.slice(-4)}`;
-  } else {
-    document.getElementById('settings').open = true;
-  }
+  updateKeyState(apiKey);
 });
+
+
+function updateKeyState(apiKey) {
+  apiKeyInput.placeholder = apiKey ? `已保存 ····${apiKey.slice(-4)}` : 'sk-...';
+  setupBanner.hidden = !!apiKey;
+}
+
+function openKeySettings() {
+  settingsDetails.open = true;
+  apiKeyInput.focus();
+  settingsDetails.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+document.getElementById('setup-open').addEventListener('click', openKeySettings);
+
+document.getElementById('toggle-key-visibility').addEventListener('click', () => {
+  apiKeyInput.type = apiKeyInput.type === 'password' ? 'text' : 'password';
+  apiKeyInput.focus();
+});
+apiKeyInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.isComposing) document.getElementById('save-key').click();
+});
+
+document.getElementById('app-version').textContent = `Word Explainer ${chrome.runtime.getManifest().version}`;
+
+// ---- 快捷键列表：读取浏览器里实际生效的绑定 ----
+const isEdge = (navigator.userAgentData?.brands || []).some((brand) => /Edge/i.test(brand.brand)) || /Edg\//.test(navigator.userAgent);
+const COMMAND_LABELS = {
+  _execute_action: '打开本窗口',
+  'explain-selection': '解释选中文字（中文）',
+  'explain-selection-en': '解释选中文字（英英）',
+};
+
+function renderShortcut(label, shortcut) {
+  const item = document.createElement('li');
+  const name = document.createElement('span');
+  name.textContent = label;
+  const key = document.createElement('kbd');
+  key.textContent = shortcut || '未设置';
+  if (!shortcut) key.className = 'unset';
+  item.append(name, key);
+  return item;
+}
+
+chrome.commands.getAll().then((commands) => {
+  const list = document.getElementById('shortcut-list');
+  const items = commands
+    .filter((command) => COMMAND_LABELS[command.name])
+    .map((command) => renderShortcut(COMMAND_LABELS[command.name], command.shortcut));
+  const menuHint = renderShortcut('选中文字后右键', '');
+  menuHint.lastChild.replaceWith(Object.assign(document.createElement('span'), { className: 'sub', textContent: '“划词解释：…”菜单' }));
+  items.push(menuHint);
+  if (/^Win/i.test(navigator.userAgentData?.platform || navigator.platform || '')) {
+    items.push(renderShortcut('网页区域 OCR', 'Win+Shift+Y'));
+  }
+  list.replaceChildren(...items);
+}).catch(() => {});
+
+document.getElementById('edit-shortcuts').addEventListener('click', (event) => {
+  event.preventDefault();
+  chrome.tabs.create({ url: isEdge ? 'edge://extensions/shortcuts' : 'chrome://extensions/shortcuts' });
+  window.close();
+});
+
+chrome.runtime.sendMessage({ type: 'VOCAB_LIST' }).then((response) => {
+  const count = response?.ok ? response.result?.entries?.length : null;
+  if (Number.isInteger(count) && count > 0) {
+    document.getElementById('vocabulary-count').textContent = `${count} 个单词`;
+  }
+}).catch(() => {});
 
 showQuickSaveToggle.addEventListener('change', async () => {
   await chrome.storage.local.set({ showQuickSave: showQuickSaveToggle.checked });
@@ -83,14 +151,15 @@ document.getElementById('save-key').addEventListener('click', async () => {
 
   await chrome.storage.local.set({ apiKey: key });
   apiKeyInput.value = '';
-  apiKeyInput.placeholder = `已保存 ····${key.slice(-4)}`;
+  apiKeyInput.type = 'password';
+  updateKeyState(key);
   setStatus(keyStatus, 'API Key 已保存', 'success');
 });
 
 document.getElementById('clear-key').addEventListener('click', async () => {
   await chrome.storage.local.remove('apiKey');
   apiKeyInput.value = '';
-  apiKeyInput.placeholder = 'sk-...';
+  updateKeyState('');
   setStatus(keyStatus, 'API Key 已删除');
 });
 
@@ -123,7 +192,8 @@ document.getElementById('start-page-ocr').addEventListener('click', async () => 
     if (isExtensionPage) {
       response = await chrome.runtime.sendMessage(message);
     } else {
-      try { response = await chrome.tabs.sendMessage(tab.id, message); } catch (_) {}
+      // 只发给顶层页面，避免页面里的每个 iframe 都弹出一层 OCR 遮罩。
+      try { response = await chrome.tabs.sendMessage(tab.id, message, { frameId: 0 }); } catch (_) {}
       if (response?.ocrProtocol !== 3) {
         try {
           const injection = await chrome.runtime.sendMessage({
@@ -131,7 +201,7 @@ document.getElementById('start-page-ocr').addEventListener('click', async () => 
             tabId: tab.id,
           });
           if (!injection?.ok) throw new Error(injection?.error || '无法在当前页面启动插件');
-          response = await chrome.tabs.sendMessage(tab.id, message);
+          response = await chrome.tabs.sendMessage(tab.id, message, { frameId: 0 });
         } catch (error) {
           throw new Error(`当前页面无法启动区域 OCR：${formatError(error)}`);
         }

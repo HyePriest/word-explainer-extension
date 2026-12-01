@@ -10,7 +10,7 @@
   const { normalizeExplanationMarkdown, classifyInput, parseMarkdown } = WordExplainerOutputFormatting;
   const { isPageOcrShortcut } = WordExplainerShortcuts;
 
-  const CONTENT_BUILD = '2.6.0';
+  const CONTENT_BUILD = '2.7.0';
   const previousUiHost = document.getElementById('we-extension-root');
   if (previousUiHost?.dataset.weContentBuild === CONTENT_BUILD && previousUiHost.shadowRoot) return;
   previousUiHost?.remove();
@@ -101,7 +101,8 @@
   chrome.storage.local.get(
     ['enabled', 'panelPinned', 'panelPosition', 'panelSize', 'panelMode', 'showQuickSave'],
     ({ enabled, panelPinned: storedPinned, panelPosition: storedPosition, panelSize: storedSize, panelMode: legacyMode, showQuickSave }) => {
-      extensionEnabled = !!enabled;
+      // 新安装默认开启；只有用户手动关闭（false）才算关闭。
+      extensionEnabled = enabled !== false;
       quickSaveEnabled = !!showQuickSave;
       panelPinned = typeof storedPinned === 'boolean'
         ? storedPinned
@@ -124,7 +125,7 @@
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
     if (changes.enabled) {
-      extensionEnabled = !!changes.enabled.newValue;
+      extensionEnabled = changes.enabled.newValue !== false;
       if (!extensionEnabled) {
         dismissPopover();
         dismissTrigger();
@@ -269,7 +270,7 @@
         text,
         range,
         rect,
-        context: getRangeContext(range),
+        context: range ? extractSelectionContext(text, range) : '',
       });
     }
 
@@ -328,7 +329,7 @@
         text: match[0],
         range,
         rect: isUsableRect(rawRect) ? rawRect : makeSelectionFallbackRect(point.x, point.y),
-        context: String(node.parentElement?.textContent || value).replace(/\s+/g, ' ').trim().slice(0, 500),
+        context: extractSelectionContext(match[0], range),
       };
     }
     return null;
@@ -373,18 +374,6 @@
       if (selection.rangeCount > 0) return selection.getRangeAt(0).cloneRange();
     } catch (_) {}
     return null;
-  }
-
-  function getRangeContext(range) {
-    if (!range) return '';
-    try {
-      const container = range.commonAncestorContainer.nodeType === Node.TEXT_NODE
-        ? range.commonAncestorContainer.parentElement
-        : range.commonAncestorContainer;
-      return String(container?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 500);
-    } catch (_) {
-      return '';
-    }
   }
 
   function isUsableRect(rect) {
@@ -480,8 +469,9 @@
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.targetUrl && message.targetUrl !== location.href) return;
     if (message?.type === 'TRANSLATE_SELECTION') {
-      const ok = translateCurrentSelection();
-      sendResponse?.({ ok, message: ok ? '' : '当前页面没有可翻译的选中文字' });
+      // 右键菜单和快捷键会发给页面里的所有框架，只有真正有选区的框架回应。
+      const ok = translateCurrentSelection(message.mode === 'EN' ? 'EN' : 'ZH');
+      if (ok) sendResponse?.({ ok: true });
       return;
     }
     if (message?.type === 'START_PAGE_OCR_V3' || message?.type === 'START_PAGE_OCR_V2') {
@@ -493,8 +483,9 @@
     }
   });
 
-  function translateCurrentSelection() {
-    if (!extensionEnabled) return false;
+  // 由右键菜单或快捷键主动发起，不受“划词解释”开关限制。
+  function translateCurrentSelection(mode = 'ZH') {
+    if (!uiHost?.isConnected) return false;
     const selected = readSelection([]);
     const text = selected?.text || '';
     if (!text || text.length > MAX_INPUT_CHARACTERS || isPrimarilyChineseText(text)) return false;
@@ -508,7 +499,7 @@
       height: 0,
     };
     dismissTrigger();
-    showPopover(text, rect, 'ZH', buildVocabularyPayload(text, range, selected.context ? { context: selected.context } : {}), range);
+    showPopover(text, rect, mode, buildVocabularyPayload(text, range, selected.context ? { context: selected.context } : {}), range);
     return true;
   }
 
@@ -786,10 +777,6 @@
       pageOcrSession = null;
     }
     clearPageOcrStatus();
-  }
-
-  function clampNumber(value, min, max) {
-    return Math.min(max, Math.max(min, value));
   }
 
   // 窗口缩放时关闭。独立查词窗口（lookup.html）的解释框铺满窗口，
@@ -1225,7 +1212,14 @@
       if (renderFrame) cancelAnimationFrame(renderFrame);
       if (currentPort === port) currentPort = null;
     });
-    port.postMessage({ type: 'EXPLAIN', text, mode, inputType, sourceKind });
+    port.postMessage({
+      type: 'EXPLAIN',
+      text,
+      mode,
+      inputType,
+      sourceKind,
+      context: inputType === 'PASSAGE' ? '' : (resultVocabularyPayload?.context || ''),
+    });
   }
 
   function formatSourceTitle(text, inputType) {
@@ -1467,7 +1461,7 @@
     const needle = String(selectedText || '').replace(/\s+/g, ' ').trim();
     if (!fullText || !needle) return needle;
 
-    const index = fullText.toLocaleLowerCase('en-US').indexOf(needle.toLocaleLowerCase('en-US'));
+    const index = findSelectionIndex(fullText, needle, container, range);
     if (index < 0) return fullText.slice(0, 500);
     const roughStart = Math.max(0, index - 240);
     const roughEnd = Math.min(fullText.length, index + needle.length + 240);
@@ -1480,6 +1474,31 @@
     if (beforeBoundary >= 0) start = roughStart + beforeBoundary + 2;
     if (afterMatch >= 0) end = index + needle.length + afterMatch + 1;
     return fullText.slice(start, end).trim().slice(0, 500);
+  }
+
+  // 同一段里可能多次出现这个词：用选区前面的文字长度定位到用户实际选中的那一处。
+  function findSelectionIndex(fullText, needle, container, range) {
+    const haystack = fullText.toLocaleLowerCase('en-US');
+    const target = needle.toLocaleLowerCase('en-US');
+    let expected = -1;
+    try {
+      const before = document.createRange();
+      before.selectNodeContents(container);
+      before.setEnd(range.startContainer, range.startOffset);
+      expected = before.toString().replace(/\s+/g, ' ').replace(/^\s+/, '').length;
+    } catch (_) {}
+
+    let best = -1;
+    let bestDistance = Infinity;
+    for (let index = haystack.indexOf(target); index >= 0; index = haystack.indexOf(target, index + 1)) {
+      if (expected < 0) return index;
+      const distance = Math.abs(index - expected);
+      if (distance < bestDistance) {
+        best = index;
+        bestDistance = distance;
+      }
+    }
+    return best;
   }
 
   function toggleSpeech(text, button) {
