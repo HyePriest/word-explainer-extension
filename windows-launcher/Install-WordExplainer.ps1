@@ -1,4 +1,4 @@
-Set-StrictMode -Version 2.0
+﻿Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $InstallDirectory = Join-Path $env:LOCALAPPDATA 'WordExplainerLauncher'
@@ -10,6 +10,55 @@ $LauncherHostTarget = Join-Path $InstallDirectory 'WordExplainerLauncher.exe'
 $LauncherIconSource = Join-Path $SourceDirectory 'WordExplainer.ico'
 $LauncherIconTarget = Join-Path $InstallDirectory 'WordExplainer.ico'
 $ConfigPath = Join-Path $InstallDirectory 'config.json'
+$SumatraSnippetPath = Join-Path $InstallDirectory 'SumatraPDF-SelectionHandlers.txt'
+
+# SumatraPDF 高级设置片段：3.7 起用 Exe（无长度限制，带文件名和页码），3.6 用 URL 协议。
+function Get-SumatraSnippet {
+  param([string]$LauncherPath)
+  $Exe = '"{0}"' -f $LauncherPath
+  $Common = '--file "${selectionfile}" --rect "${selectionPosition}" --doc "%1" --page %p'
+  return @"
+; ============================================================
+;  Word Explainer · SumatraPDF selection handlers
+;  在 SumatraPDF 中：设置 → 高级设置…（或 Ctrl+K 输入 open settings）
+;  打开 SumatraPDF-settings.txt，找到 SelectionHandlers [ ]，
+;  用下面其中一段替换它（只保留一段），保存后重启 SumatraPDF。
+;  如果文件里的 SelectionHandlers 已经有其他条目，只把 [ ... ] 两个条目复制进去。
+; ============================================================
+
+; ---------- A. SumatraPDF 3.7 及以上（推荐） ----------
+; 选中文字后：右键菜单、浮动选区工具栏按钮、或快捷键 Alt+Q / Alt+W
+SelectionHandlers [
+	[
+		Name = 划词解释：中文释义
+		Key = Alt + Q
+		Exe = $Exe --lookup --mode ZH $Common
+		SelectToolbarNameOrSvg = 中
+	]
+	[
+		Name = 划词解释：英英释义
+		Key = Alt + W
+		Exe = $Exe --lookup --mode EN $Common
+		SelectToolbarNameOrSvg = EN
+	]
+]
+
+; ---------- B. SumatraPDF 3.6 ----------
+; 只能通过网址调用：选中文字较长时会被截断，生词本中不记录文件名和页码
+SelectionHandlers [
+	[
+		Name = 划词解释：中文释义
+		Key = Alt + Q
+		URL = wordexplainer://lookup/?mode=ZH&rect=`${selectionPosition}&text=`${selection}
+	]
+	[
+		Name = 划词解释：英英释义
+		Key = Alt + W
+		URL = wordexplainer://lookup/?mode=EN&rect=`${selectionPosition}&text=`${selection}
+	]
+]
+"@
+}
 
 function Find-ChromeExecutable {
   $Candidates = @()
@@ -98,7 +147,7 @@ try {
   Copy-Item -LiteralPath $LauncherIconSource -Destination $LauncherIconTarget -Force
   Remove-Item -LiteralPath $LauncherHostTarget -Force -ErrorAction SilentlyContinue
   Add-Type -LiteralPath $LauncherHostSource `
-    -ReferencedAssemblies @('System.dll', 'System.Windows.Forms.dll') `
+    -ReferencedAssemblies @('System.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll') `
     -OutputAssembly $LauncherHostTarget `
     -OutputType WindowsApplication
   if (-not (Test-Path -LiteralPath $LauncherHostTarget -PathType Leaf)) {
@@ -168,6 +217,19 @@ try {
   $RegisteredApplicationsKey = 'HKCU:\Software\RegisteredApplications'
   New-Item -Path $RegisteredApplicationsKey -Force | Out-Null
   New-ItemProperty -Path $RegisteredApplicationsKey -Name 'Word Explainer' -Value 'Software\WordExplainer\Capabilities' -PropertyType String -Force | Out-Null
+  # wordexplainer: 协议，供 SumatraPDF 等程序把选中文字交给插件解释。
+  $ProtocolKey = 'HKCU:\Software\Classes\wordexplainer'
+  New-Item -Path $ProtocolKey -Force | Out-Null
+  Set-Item -Path $ProtocolKey -Value 'URL:Word Explainer Lookup'
+  New-ItemProperty -Path $ProtocolKey -Name 'URL Protocol' -Value '' -PropertyType String -Force | Out-Null
+  $ProtocolIconKey = Join-Path $ProtocolKey 'DefaultIcon'
+  New-Item -Path $ProtocolIconKey -Force | Out-Null
+  Set-Item -Path $ProtocolIconKey -Value $IconLocation
+  $ProtocolCommandKey = Join-Path $ProtocolKey 'shell\open\command'
+  New-Item -Path $ProtocolCommandKey -Force | Out-Null
+  Set-Item -Path $ProtocolCommandKey -Value $CommandLine
+
+  Get-SumatraSnippet $LauncherHostTarget | Set-Content -LiteralPath $SumatraSnippetPath -Encoding UTF8
   Notify-AssociationChanged
 
   Write-Host ''
@@ -176,6 +238,11 @@ try {
   Write-Host ("Extension ID: {0}" -f $ExtensionId)
   Write-Host 'Open-with application: Word Explainer'
   Write-Host 'On Windows 11, the command may appear under Show more options.'
+  Write-Host ''
+  Write-Host 'SumatraPDF lookup settings were written to:' -ForegroundColor Yellow
+  Write-Host $SumatraSnippetPath
+  Write-Host 'Copy one of the SelectionHandlers blocks into SumatraPDF advanced settings.'
+  try { Start-Process -FilePath 'notepad.exe' -ArgumentList @(('"{0}"' -f $SumatraSnippetPath)) | Out-Null } catch {}
   Write-Host ''
   Read-Host 'Press Enter to close'
 } catch {

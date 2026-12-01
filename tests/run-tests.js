@@ -24,6 +24,12 @@ const {
 const {
   normalizeExplanationMarkdown,
 } = require('../output-formatting.js');
+const {
+  computeLookupWindowBounds,
+  normalizeSelectionText,
+  parseLookupParams,
+  parseScreenRect,
+} = require('../lookup/lookup-core.js');
 
 let passed = 0;
 function test(name, run) {
@@ -260,6 +266,59 @@ test('划词按钮在四角及窄窗口内保持可见，弹跳时也不越界�
       }
     }
   }
+});
+
+test('外部查词：整理 PDF 选区中的换行和行尾断词', () => {
+  assert.equal(normalizeSelectionText('  inter-\nnational\r\nlaw  '), 'international law');
+  assert.equal(normalizeSelectionText('well-\nKnown'), 'well- Known');
+  assert.equal(normalizeSelectionText('a\n\n  b'), 'a b');
+  assert.equal(normalizeSelectionText(null), '');
+});
+
+test('外部查词：解析选区坐标，忽略旧版未替换的占位符', () => {
+  assert.deepEqual(parseScreenRect('100,200,50,-20'), { left: 100, top: 180, right: 150, bottom: 200 });
+  assert.equal(parseScreenRect('${selectionPosition}'), null);
+  assert.equal(parseScreenRect('1,2,3'), null);
+  assert.equal(parseScreenRect(''), null);
+});
+
+test('外部查词：解析启动参数', () => {
+  const request = parseLookupParams('?mode=en&rect=1%2C2%2C3%2C4&title=A%20Book.pdf&page=12&text=hello%20%26%20world');
+  assert.equal(request.mode, 'EN');
+  assert.equal(request.text, 'hello & world');
+  assert.equal(request.title, 'A Book.pdf');
+  assert.equal(request.page, 12);
+  assert.deepEqual(request.anchor, { left: 1, top: 2, right: 4, bottom: 6 });
+  const fallback = parseLookupParams('?text=x&page=abc');
+  assert.equal(fallback.mode, 'ZH');
+  assert.equal(fallback.title, 'SumatraPDF');
+  assert.equal(fallback.page, null);
+  assert.equal(fallback.anchor, null);
+  assert.equal(parseLookupParams(`?text=${'a'.repeat(20_001)}`).tooLong, true);
+});
+
+test('外部查词：窗口放在选区下方，空间不足时换到上方并保持在屏幕内', () => {
+  const screen = { left: 0, top: 0, width: 1920, height: 1040 };
+  const size = { width: 460, height: 520 };
+  const below = computeLookupWindowBounds({ anchor: { left: 300, top: 100, right: 400, bottom: 120 }, size, screen });
+  assert.deepEqual(below, { left: 300, top: 132, width: 460, height: 520 });
+
+  const above = computeLookupWindowBounds({ anchor: { left: 1800, top: 900, right: 1850, bottom: 920 }, size, screen });
+  assert.equal(above.top, 900 - 12 - 520);
+  assert.equal(above.left, 1920 - 460);
+
+  // 150% 缩放：物理像素换算为 DIP。
+  const scaled = computeLookupWindowBounds({ anchor: { left: 600, top: 300, right: 660, bottom: 330 }, scale: 1.5, size, screen });
+  assert.deepEqual([scaled.left, scaled.top], [400, 232]);
+
+  const cramped = computeLookupWindowBounds({ anchor: { left: 10, top: 400, right: 20, bottom: 420 }, size, screen: { left: 0, top: 0, width: 800, height: 600 } });
+  assert.ok(cramped.top >= 0 && cramped.top + cramped.height <= 600);
+
+  const centered = computeLookupWindowBounds({ anchor: null, size: null, screen });
+  assert.deepEqual(centered, { left: 730, top: 260, width: 460, height: 520 });
+
+  const secondMonitor = computeLookupWindowBounds({ anchor: { left: -500, top: 50, right: -400, bottom: 70 }, size, screen: { left: -1920, top: 0, width: 1920, height: 1040 } });
+  assert.equal(secondMonitor.left, -500);
 });
 
 process.stdout.write(`\n${passed} 项回归测试全部通过。\n`);

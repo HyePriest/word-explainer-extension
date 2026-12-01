@@ -41,6 +41,8 @@
 
 启动器保存 Chrome 路径、浏览器个人资料目录名和扩展 ID。它在 `127.0.0.1` 临时启动本机传输端口，通过随机令牌把所选 PDF 传递给插件阅读器。日志可能记录 PDF 文件名。具体安装、存储位置及卸载方式见 [启动器说明](windows-launcher/README-Windows-PDF.md)。
 
+用于 SumatraPDF 查词时，启动器从 SumatraPDF 接收选中文字（通过 `wordexplainer:` 链接或 SumatraPDF 写入的临时文件），在本机把它交给插件的查词窗口，本身不联网、不保存这些文字。与网页划词一样，只有插件请求解释时文字才会发送给 DeepSeek。详见 [SumatraPDF 划词说明](windows-launcher/README-SumatraPDF.md)。
+
 ## 删除与迁移
 
 可以在扩展设置中清除 API Key，在生词本中删除记录或导出备份。卸载扩展通常会移除其本地扩展存储；手动导出的 JSON、剪贴板内容和 Windows 启动器文件需分别处理。重新加载扩展与卸载扩展是不同操作，更新代码通常只需重新加载。

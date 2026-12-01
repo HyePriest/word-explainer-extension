@@ -2,6 +2,8 @@
 
 这个可选启动器会在当前 Windows 用户的 PDF 右键菜单中加入 `Open with Word Explainer`，并把 `Word Explainer` 加入“打开方式”。它不会修改 PDF 的默认应用，也不需要管理员权限。
 
+同一个启动器还会注册 `wordexplainer:` 协议，供 SumatraPDF 选词查询使用，见 [SumatraPDF 划词说明](README-SumatraPDF.md)。
+
 ## 安装前
 
 1. 在 Chrome 中加载本仓库的 Word Explainer 插件。
@@ -49,7 +51,7 @@ Windows 调用具名的 `WordExplainerLauncher.exe`，它再隐藏启动 PowerSh
 Uninstall-WordExplainer.cmd
 ```
 
-它会删除当前用户的右键菜单、打开方式记录和 `%LOCALAPPDATA%\WordExplainerLauncher` 文件夹，不会删除浏览器插件或生词数据。
+它会删除当前用户的右键菜单、打开方式记录、`wordexplainer:` 协议和 `%LOCALAPPDATA%\WordExplainerLauncher` 文件夹，不会删除浏览器插件或生词数据。
 
 ## 故障排查
 

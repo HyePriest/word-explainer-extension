@@ -10,7 +10,7 @@
   const { normalizeExplanationMarkdown, classifyInput, parseMarkdown } = WordExplainerOutputFormatting;
   const { isPageOcrShortcut } = WordExplainerShortcuts;
 
-  const CONTENT_BUILD = '2.5.10';
+  const CONTENT_BUILD = '2.6.0';
   const previousUiHost = document.getElementById('we-extension-root');
   if (previousUiHost?.dataset.weContentBuild === CONTENT_BUILD && previousUiHost.shadowRoot) return;
   previousUiHost?.remove();
@@ -792,8 +792,11 @@
     return Math.min(max, Math.max(min, value));
   }
 
-  // 窗口缩放时关闭
+  // 窗口缩放时关闭。独立查词窗口（lookup.html）的解释框铺满窗口，
+  // 移动或调整窗口大小时不能关闭，否则窗口会随之关闭。
+  const isLookupWindow = document.documentElement.hasAttribute('data-we-lookup-window');
   window.addEventListener('resize', () => {
+    if (isLookupWindow) return;
     if (currentPopover && panelPinned) {
       applyStoredPanelSize(currentPopover);
       clampPinnedPopover(currentPopover, true);
@@ -2091,9 +2094,12 @@
   }
 
   window.__wordExplainer = {
+    // 设置读取完成后才能判断开关状态和面板尺寸；外部页面应先等待它。
+    ready: settingsReady,
     explainText(rawText, options = {}) {
       const text = typeof rawText === 'string' ? rawText.trim() : '';
-      if (!extensionEnabled) return { ok: false, message: '请先在插件设置中开启划词解释' };
+      // 用户在其他程序中主动发起的查词（如 SumatraPDF）不受网页划词开关限制。
+      if (!extensionEnabled && !options.ignoreEnabledSwitch) return { ok: false, message: '请先在插件设置中开启划词解释' };
       if (!text) return { ok: false, message: '没有识别到可翻译的文字' };
       if (text.length > MAX_INPUT_CHARACTERS) return { ok: false, message: `识别文字超过 ${MAX_INPUT_CHARACTERS} 个字符` };
       const rect = options.rect || {

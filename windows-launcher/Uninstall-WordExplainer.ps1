@@ -21,6 +21,7 @@ try {
   $OpenWithListKey = 'HKCU:\Software\Classes\.pdf\OpenWithList\WordExplainerLauncher.exe'
   $CapabilitiesRootKey = 'HKCU:\Software\WordExplainer'
   $RegisteredApplicationsKey = 'HKCU:\Software\RegisteredApplications'
+  $ProtocolKey = 'HKCU:\Software\Classes\wordexplainer'
   $InstallDirectory = Join-Path $env:LOCALAPPDATA 'WordExplainerLauncher'
 
   Remove-Item -Path $MenuKey -Recurse -Force -ErrorAction SilentlyContinue
@@ -30,6 +31,7 @@ try {
   Remove-Item -Path $OpenWithListKey -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item -Path $CapabilitiesRootKey -Recurse -Force -ErrorAction SilentlyContinue
   Remove-ItemProperty -Path $RegisteredApplicationsKey -Name 'Word Explainer' -Force -ErrorAction SilentlyContinue
+  Remove-Item -Path $ProtocolKey -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $InstallDirectory -Recurse -Force -ErrorAction SilentlyContinue
   Notify-AssociationChanged
 

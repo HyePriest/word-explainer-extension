@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light;
+  --lookup-bg: #f7f7fa;
+  --lookup-text: #3f4252;
+  --lookup-muted: #6b7080;
+}
+
+:root[data-we-theme="dark"] {
+  color-scheme: dark;
+  --lookup-bg: #1e2028;
+  --lookup-text: #e5e7eb;
+  --lookup-muted: #adb5c4;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--lookup-bg);
+  color: var(--lookup-text);
+  font: 14px/1.65 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+
+.lookup-message {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 28px 24px;
+  white-space: pre-line;
+}
+
+.lookup-message strong {
+  display: block;
+  margin-bottom: 8px;
+}
+
+.lookup-message small {
+  display: block;
+  margin-top: 14px;
+  color: var(--lookup-muted);
+}

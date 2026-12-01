@@ -1,0 +1,8 @@
+2.6.0
+
+- 新增 SumatraPDF 划词查词：在 SumatraPDF 中选中文字，按 Alt+Q（中文释义）或 Alt+W（英英释义），在选区旁弹出查词窗口；结果、API Key 和生词本与浏览器共用。
+- SumatraPDF 3.7 及以上可在选区浮动工具栏使用“中 / EN”按钮，长文本不受网址长度限制，生词本记录 PDF 文件名和页码。
+- Windows 启动器新增 wordexplainer: 协议，安装时自动生成填好本机路径的 SumatraPDF 设置片段。
+
+更新后请在扩展管理页重新加载插件，并重新运行 windows-launcher\Install-WordExplainer.cmd。
+SumatraPDF 的设置方法见 windows-launcher\README-SumatraPDF.md。

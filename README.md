@@ -34,6 +34,8 @@
 
 需要 Windows 的 PDF 右键打开功能，可另外按 [Windows PDF 使用说明](windows-launcher/README-Windows-PDF.md) 安装启动器。
 
+习惯用 SumatraPDF 读 PDF 的话，安装同一个启动器后，按 [SumatraPDF 划词说明](windows-launcher/README-SumatraPDF.md) 加几行设置，就能在 SumatraPDF 里选词后用 `Alt+Q` / `Alt+W` 查中文或英英释义，结果与生词本和浏览器共用。
+
 ## 数据与隐私
 
 设置、API Key 和生词本保存在当前浏览器个人资料的本地扩展存储中。主动请求解释的文字会发送到 DeepSeek；区域 OCR 的图像识别在本机完成。完整数据流及权限用途见 [隐私说明](PRIVACY.md)。
@@ -68,9 +70,10 @@ node tests/run-tests.js
 | `content.js`、`popover.css` | 网页划词与解释框 |
 | `popup/` | 扩展设置 |
 | `pdf/` | PDF 阅读器及随附组件 |
+| `lookup/` | 供 SumatraPDF 等外部程序调用的查词窗口 |
 | `ocr/` | 网页 OCR 后台识别 |
 | `vocabulary/`、`vocabulary-store.js` | 生词界面及存储 |
-| `windows-launcher/` | Windows PDF 右键启动器 |
+| `windows-launcher/` | Windows PDF 右键启动器、SumatraPDF 查词启动器 |
 | `tests/` | 回归测试及交互检查页面 |
 
 ## 反馈问题
