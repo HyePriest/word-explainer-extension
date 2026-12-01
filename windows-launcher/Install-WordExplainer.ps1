@@ -60,29 +60,30 @@ SelectionHandlers [
 "@
 }
 
-function Find-ChromeExecutable {
-  $Candidates = @()
-  if ($env:ProgramFiles) {
-    $Candidates += Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+# 支持 Google Chrome 与 Microsoft Edge：两者扩展 ID 格式相同，都能打开 chrome-extension:// 地址。
+function Get-BrowserCandidates {
+  $Browsers = @(
+    [PSCustomObject]@{ Name = 'Google Chrome'; Exe = 'Google\Chrome\Application\chrome.exe'; UserData = 'Google\Chrome\User Data' },
+    [PSCustomObject]@{ Name = 'Microsoft Edge'; Exe = 'Microsoft\Edge\Application\msedge.exe'; UserData = 'Microsoft\Edge\User Data' }
+  )
+  $Found = @()
+  foreach ($Browser in $Browsers) {
+    $ExePath = $null
+    foreach ($Root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+      if (-not $Root) { continue }
+      $Candidate = Join-Path $Root $Browser.Exe
+      if (Test-Path -LiteralPath $Candidate -PathType Leaf) { $ExePath = (Resolve-Path -LiteralPath $Candidate).Path; break }
+    }
+    $UserDataPath = Join-Path $env:LOCALAPPDATA $Browser.UserData
+    if ($ExePath -and (Test-Path -LiteralPath $UserDataPath -PathType Container)) {
+      $Found += [PSCustomObject]@{ Name = $Browser.Name; ExePath = $ExePath; UserData = $UserDataPath }
+    }
   }
-  if (${env:ProgramFiles(x86)}) {
-    $Candidates += Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'
-  }
-  if ($env:LOCALAPPDATA) {
-    $Candidates += Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe'
-  }
-  foreach ($Candidate in $Candidates) {
-    if (Test-Path -LiteralPath $Candidate -PathType Leaf) { return (Resolve-Path -LiteralPath $Candidate).Path }
-  }
-  throw 'Google Chrome was not found.'
+  return $Found
 }
 
-function Get-ChromeProfiles {
-  $UserData = Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data'
-  if (-not (Test-Path -LiteralPath $UserData -PathType Container)) {
-    throw 'Chrome user data directory was not found.'
-  }
-
+function Get-BrowserProfiles {
+  param([string]$UserData)
   $Profiles = @()
   foreach ($Directory in (Get-ChildItem -LiteralPath $UserData -Directory)) {
     if ($Directory.Name -ne 'Default' -and $Directory.Name -notmatch '^Profile \d+$') { continue }
@@ -97,6 +98,16 @@ function Get-ChromeProfiles {
     $Profiles += [PSCustomObject]@{ Directory = $Directory.Name; DisplayName = $DisplayName }
   }
   return $Profiles
+}
+
+function Read-Choice {
+  param([string]$Prompt, [int]$Count)
+  $ChoiceText = Read-Host $Prompt
+  $Choice = 0
+  if (-not [int]::TryParse($ChoiceText, [ref]$Choice) -or $Choice -lt 1 -or $Choice -gt $Count) {
+    throw 'Invalid number.'
+  }
+  return $Choice
 }
 
 function Notify-AssociationChanged {
@@ -117,24 +128,32 @@ try {
   Write-Host 'This installs files only for the current Windows user.'
   Write-Host ''
 
-  $ExtensionInput = Read-Host 'Chrome extension ID (copy from chrome://extensions)'
-  $ExtensionId = if ($null -eq $ExtensionInput) { '' } else { $ExtensionInput.Trim() }
-  if ($ExtensionId -notmatch '^[a-p]{32}$') { throw 'The Chrome extension ID must contain 32 letters from a to p.' }
+  $Browsers = @(Get-BrowserCandidates)
+  if ($Browsers.Count -eq 0) { throw 'Neither Google Chrome nor Microsoft Edge was found.' }
+  $Browser = $Browsers[0]
+  if ($Browsers.Count -gt 1) {
+    Write-Host 'Choose the browser that has Word Explainer installed:' -ForegroundColor Yellow
+    for ($Index = 0; $Index -lt $Browsers.Count; $Index += 1) {
+      Write-Host ("[{0}] {1}" -f ($Index + 1), $Browsers[$Index].Name)
+    }
+    $Browser = $Browsers[(Read-Choice 'Browser number' $Browsers.Count) - 1]
+    Write-Host ''
+  }
+  $ExtensionsPage = if ($Browser.Name -eq 'Microsoft Edge') { 'edge://extensions' } else { 'chrome://extensions' }
 
-  $Profiles = @(Get-ChromeProfiles)
-  if ($Profiles.Count -eq 0) { throw 'No Chrome profiles were found.' }
+  $ExtensionInput = Read-Host ("Extension ID (copy from {0})" -f $ExtensionsPage)
+  $ExtensionId = if ($null -eq $ExtensionInput) { '' } else { $ExtensionInput.Trim() }
+  if ($ExtensionId -notmatch '^[a-p]{32}$') { throw 'The extension ID must contain 32 letters from a to p.' }
+
+  $Profiles = @(Get-BrowserProfiles $Browser.UserData)
+  if ($Profiles.Count -eq 0) { throw ("No {0} profiles were found." -f $Browser.Name) }
   Write-Host ''
-  Write-Host 'Choose the Chrome profile that has Word Explainer installed:' -ForegroundColor Yellow
+  Write-Host ("Choose the {0} profile that has Word Explainer installed:" -f $Browser.Name) -ForegroundColor Yellow
   for ($Index = 0; $Index -lt $Profiles.Count; $Index += 1) {
     Write-Host ("[{0}] {1} ({2})" -f ($Index + 1), $Profiles[$Index].DisplayName, $Profiles[$Index].Directory)
   }
-  $ChoiceText = Read-Host 'Profile number'
-  $Choice = 0
-  if (-not [int]::TryParse($ChoiceText, [ref]$Choice) -or $Choice -lt 1 -or $Choice -gt $Profiles.Count) {
-    throw 'Invalid profile number.'
-  }
-  $ProfileDirectory = $Profiles[$Choice - 1].Directory
-  $ChromePath = Find-ChromeExecutable
+  $ProfileDirectory = $Profiles[(Read-Choice 'Profile number' $Profiles.Count) - 1].Directory
+  $ChromePath = $Browser.ExePath
 
   foreach ($RequiredFile in @($LauncherSource, $LauncherHostSource, $LauncherIconSource)) {
     if (-not (Test-Path -LiteralPath $RequiredFile -PathType Leaf)) {
@@ -192,7 +211,7 @@ try {
   New-Item -Path $ApplicationKey -Force | Out-Null
   New-ItemProperty -Path $ApplicationKey -Name 'FriendlyAppName' -Value 'Word Explainer' -PropertyType String -Force | Out-Null
   New-ItemProperty -Path $ApplicationKey -Name 'ApplicationName' -Value 'Word Explainer' -PropertyType String -Force | Out-Null
-  New-ItemProperty -Path $ApplicationKey -Name 'ApplicationDescription' -Value 'Open PDF files in the Word Explainer Chrome extension' -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $ApplicationKey -Name 'ApplicationDescription' -Value 'Open PDF files in the Word Explainer browser extension' -PropertyType String -Force | Out-Null
   $ApplicationIconKey = Join-Path $ApplicationKey 'DefaultIcon'
   New-Item -Path $ApplicationIconKey -Force | Out-Null
   Set-Item -Path $ApplicationIconKey -Value $IconLocation
@@ -209,7 +228,7 @@ try {
   $CapabilitiesKey = 'HKCU:\Software\WordExplainer\Capabilities'
   New-Item -Path $CapabilitiesKey -Force | Out-Null
   New-ItemProperty -Path $CapabilitiesKey -Name 'ApplicationName' -Value 'Word Explainer' -PropertyType String -Force | Out-Null
-  New-ItemProperty -Path $CapabilitiesKey -Name 'ApplicationDescription' -Value 'Open PDF files in the Word Explainer Chrome extension' -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $CapabilitiesKey -Name 'ApplicationDescription' -Value 'Open PDF files in the Word Explainer browser extension' -PropertyType String -Force | Out-Null
   New-ItemProperty -Path $CapabilitiesKey -Name 'ApplicationIcon' -Value $IconLocation -PropertyType String -Force | Out-Null
   $FileAssociationsKey = Join-Path $CapabilitiesKey 'FileAssociations'
   New-Item -Path $FileAssociationsKey -Force | Out-Null
@@ -234,7 +253,8 @@ try {
 
   Write-Host ''
   Write-Host 'Installation completed.' -ForegroundColor Green
-  Write-Host ("Chrome profile: {0}" -f $ProfileDirectory)
+  Write-Host ("Browser: {0}" -f $Browser.Name)
+  Write-Host ("Profile: {0}" -f $ProfileDirectory)
   Write-Host ("Extension ID: {0}" -f $ExtensionId)
   Write-Host 'Open-with application: Word Explainer'
   Write-Host 'On Windows 11, the command may appear under Show more options.'

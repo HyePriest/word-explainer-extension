@@ -14,8 +14,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("Open PDF files and look up selected text with the Word Explainer Chrome extension")]
 [assembly: AssemblyCompany("Word Explainer")]
 [assembly: AssemblyProduct("Word Explainer")]
-[assembly: AssemblyVersion("2.6.0.0")]
-[assembly: AssemblyFileVersion("2.6.0.0")]
+[assembly: AssemblyVersion("2.7.0.0")]
+[assembly: AssemblyFileVersion("2.7.0.0")]
 
 // 三种调用方式：
 //   WordExplainerLauncher.exe "D:\book.pdf"
@@ -323,11 +323,17 @@ internal sealed class LauncherConfig
         {
             if (!string.IsNullOrEmpty(root)) candidates.Add(Path.Combine(root, @"Google\Chrome\Application\chrome.exe"));
         }
+        foreach (string root in new string[] {
+            Environment.GetEnvironmentVariable("ProgramFiles(x86)"),
+            Environment.GetEnvironmentVariable("ProgramFiles") })
+        {
+            if (!string.IsNullOrEmpty(root)) candidates.Add(Path.Combine(root, @"Microsoft\Edge\Application\msedge.exe"));
+        }
         foreach (string candidate in candidates)
         {
             if (File.Exists(candidate)) return candidate;
         }
-        throw new FileNotFoundException("Google Chrome was not found. Run Install-WordExplainer.cmd again after installing Chrome.");
+        throw new FileNotFoundException("Neither Google Chrome nor Microsoft Edge was found. Run Install-WordExplainer.cmd again.");
     }
 
     // config.json 由安装脚本的 ConvertTo-Json 生成，只含几个字符串字段。

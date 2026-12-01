@@ -46,13 +46,16 @@ function Find-ChromeExecutable {
   if ($env:LOCALAPPDATA) {
     $Candidates += Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe'
   }
+  foreach ($Root in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+    if ($Root) { $Candidates += Join-Path $Root 'Microsoft\Edge\Application\msedge.exe' }
+  }
 
   foreach ($Candidate in $Candidates) {
     if (Test-Path -LiteralPath $Candidate -PathType Leaf) {
       return (Resolve-Path -LiteralPath $Candidate).Path
     }
   }
-  throw 'Google Chrome was not found. Run Install-WordExplainer.cmd again after installing Chrome.'
+  throw 'Neither Google Chrome nor Microsoft Edge was found. Run Install-WordExplainer.cmd again.'
 }
 
 function Send-HttpTextResponse {

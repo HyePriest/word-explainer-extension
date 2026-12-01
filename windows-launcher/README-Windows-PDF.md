@@ -6,7 +6,7 @@
 
 ## 安装前
 
-1. 在 Chrome 中加载本仓库的 Word Explainer 插件。
+1. 在 Chrome 或 Edge 中加载本仓库的 Word Explainer 插件。
 2. 打开 `chrome://extensions`，确认插件已启用。
 3. 开启开发者模式，复制本机显示的插件 ID。安装时必须填写这个 ID；加载目录变化后，ID 也可能变化。
 4. 确认要使用哪个 Chrome 个人资料。两个 Chrome 帐号需要分别安装插件，启动器一次只绑定一个个人资料。
@@ -19,7 +19,7 @@
 Install-WordExplainer.cmd
 ```
 
-安装脚本会询问插件 ID，并列出本机 Chrome 个人资料。选择安装了 Word Explainer 的那一个即可。它会在本机用随附的 C# 源码生成一个很小的 `WordExplainerLauncher.exe`，使 Windows 能在“打开方式”中显示正确的应用名称。这个过程不联网，也不会安装额外运行库。启动器文件会放到：
+安装脚本会先让你选择浏览器（同时装了 Chrome 和 Edge 时），再询问插件 ID，并列出该浏览器的个人资料。选择安装了 Word Explainer 的那一个即可。它会在本机用随附的 C# 源码生成一个很小的 `WordExplainerLauncher.exe`，使 Windows 能在“打开方式”中显示正确的应用名称。这个过程不联网，也不会安装额外运行库。启动器文件会放到：
 
 ```text
 %LOCALAPPDATA%\WordExplainerLauncher
