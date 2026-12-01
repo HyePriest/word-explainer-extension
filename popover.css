@@ -29,6 +29,7 @@
   --we-table-rule: #d1d5db;
   --we-table-row-rule: #f3f4f6;
   --we-error: #ef4444;
+  --we-in-context-bg: rgba(99, 102, 241, 0.08);
   --we-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06);
   --we-shadow-lg: 0 20px 50px -12px rgba(0, 0, 0, 0.18),
     0 4px 16px -4px rgba(0, 0, 0, 0.08);
@@ -63,6 +64,7 @@
   --we-table-rule: #525b6d;
   --we-table-row-rule: #3c4352;
   --we-error: #fda4af;
+  --we-in-context-bg: rgba(165, 180, 252, 0.12);
   --we-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.22);
   --we-shadow-lg: 0 20px 50px -12px rgba(0, 0, 0, 0.5),
     0 4px 16px -4px rgba(0, 0, 0, 0.3);
@@ -259,8 +261,10 @@
 
 /* ---- 内容区域 ---- */
 .we-body {
-  padding: 44px 20px 20px;
-  max-height: 320px;
+  /* 滚动区域从按钮栏下方开始，回看前文时内容不会钻到固定、关闭按钮底下。 */
+  margin-top: 40px;
+  padding: 4px 20px 20px;
+  max-height: 284px;
   overflow-y: auto;
   scroll-behavior: auto; /* 流式输出时避免连续平滑滚动与手动回看争抢位置 */
   user-select: text; /* 允许用户划选/复制解释内容 */
@@ -844,6 +848,33 @@
 
 .we-result li:last-child {
   margin-bottom: 0;
+}
+
+.we-result ol {
+  margin: 0.5em 0;
+  padding-left: 1.5em;
+}
+
+.we-result ol li::before {
+  content: none;
+}
+
+.we-result ol li::marker {
+  color: var(--we-accent);
+  font-weight: 600;
+}
+
+/* 有上下文时“本句 / In context”这一行是最关键的义项。 */
+.we-result p.we-in-context {
+  margin: 0.2em 0 0.7em;
+  padding: 7px 10px;
+  border-left: 3px solid var(--we-accent);
+  border-radius: 4px 8px 8px 4px;
+  background: var(--we-in-context-bg);
+}
+
+.we-result .we-gap {
+  margin-top: 0.85em;
 }
 
 .we-result br {
