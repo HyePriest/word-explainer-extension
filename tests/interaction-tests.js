@@ -49,6 +49,7 @@ function mockChrome() {
     },
     runtime: {
       getURL(file) { return location.origin + '/' + file; },
+      getManifest() { return { version: 'test' }; },
       onMessage: { addListener() {} },
       async sendMessage() { return { ok: true }; },
       connect() {

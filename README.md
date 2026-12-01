@@ -20,7 +20,7 @@
 
 ## 怎么用
 
-- **网页查词**：在插件里开启“划词解释”，刷新网页，然后选中文字，点击解释按钮。
+- **网页查词**：安装后默认开启。选中文字后点击浮现的解释按钮；也可以右键选择“划词解释”，或直接按 `Alt+Q`（中文释义）/ `Alt+W`（英英释义）。查单词和短语时会结合所在句子，先给出它在这句话里的意思。
 - **粘贴翻译**：按 `Ctrl+Shift+X` 打开插件，粘贴文字就会翻译。手动输入后，点击“翻译”或按 `Ctrl+Enter`。
 - **读 PDF**：在插件里打开 PDF 阅读器，再选择或拖入 PDF 文件。
 - **识别图片英文**：点击“区域 OCR”，框选要识别的区域。
@@ -28,11 +28,11 @@
 
 解释与翻译需要你自己的 API Key，会产生相应的服务费用；图片 OCR 在本机运行，目前支持英文。
 
-**快捷键没反应？** 在 `chrome://extensions/shortcuts`（Edge 使用 `edge://extensions/shortcuts`）中，将本插件的“激活扩展程序”设为 `Ctrl+Shift+X`，也可以直接点击工具栏里的插件图标。
+**快捷键没反应？** 插件弹窗的“快捷键”卡片会列出实际生效的按键，点“修改”即可打开 `chrome://extensions/shortcuts`（Edge 为 `edge://extensions/shortcuts`）重新设置；快捷键与其他扩展冲突时浏览器会留空。
 
-**更新插件**：先导出生词备份，将新版解压后覆盖原插件文件夹，再到扩展管理页点击插件的“重新加载”，并刷新网页。保留原安装目录，不要先删除插件。
+**更新插件**：先导出生词备份，将新版解压后覆盖原插件文件夹，再到扩展管理页点击插件的“重新加载”；已打开的网页会自动更新。保留原安装目录，不要先删除插件。
 
-需要 Windows 的 PDF 右键打开功能，可另外按 [Windows PDF 使用说明](windows-launcher/README-Windows-PDF.md) 安装启动器。
+需要 Windows 的 PDF 右键打开功能（支持 Chrome 和 Edge），可另外按 [Windows PDF 使用说明](windows-launcher/README-Windows-PDF.md) 安装启动器。
 
 习惯用 SumatraPDF 读 PDF 的话，安装同一个启动器后，按 [SumatraPDF 划词说明](windows-launcher/README-SumatraPDF.md) 加几行设置，就能在 SumatraPDF 里选词后用 `Alt+Q` / `Alt+W` 查中文或英英释义，结果与生词本和浏览器共用。
 
