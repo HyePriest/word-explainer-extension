@@ -65,75 +65,108 @@
 
 
   function escapeHtml(value) {
-    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  // 行内格式：先把行内代码换成占位符，避免代码里的 * 被当成粗体或斜体。
+  function renderInline(escapedLine) {
+    const codeSpans = [];
+    let html = escapedLine.replace(/`([^`]+)`/g, (_, code) => {
+      codeSpans.push(code);
+      return `\u0000${codeSpans.length - 1}\u0000`;
+    });
+    html = html.replace(/\*\*(?=\S)(.+?)\*\*/g, '<strong>$1</strong>');
+    // 斜体两侧不能是字母数字或空格，"2 * 3 * 4" 和 "a*b" 不会被误判。
+    html = html.replace(/(^|[^\p{L}\p{N}*])\*(?=[^\s*])([^*]*?[^\s*])\*(?![\p{L}\p{N}*])/gu, '$1<em>$2</em>');
+    return html.replace(/\u0000(\d+)\u0000/g, (_, index) => `<code>${codeSpans[Number(index)]}</code>`);
+  }
+
+  function splitTableRow(line) {
+    return line.replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
   }
 
   function parseMarkdown(md) {
-    let html = escapeHtml(md);
-
-    // 粗体
-    html = html.replace(/\*\*(.+?)\*\*/gs, '<strong>$1</strong>');
-    // 斜体
-    html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
-    // 行内代码
-    html = html.replace(/`(.+?)`/g, '<code>$1</code>');
-
-    // 表格预处理
-    const tableRegex = /(\|.+\|\n\|[-:\s|]+\|\n)((?:\|.+\|\n?)+)/g;
-    html = html.replace(tableRegex, (match, headerSep, dataLines) => {
-      const headers = headerSep.split('\n')[0].split('|').filter(c => c.trim()).map(c => c.trim());
-      const rows = dataLines.trim().split('\n').map(line => {
-        const cells = line.split('|').filter(c => c.trim()).map(c => c.trim());
-        return '<tr>' + cells.map(c => '<td>' + c + '</td>').join('') + '</tr>';
-      }).join('');
-      return '<table><thead><tr>' + headers.map(h => '<th>' + h + '</th>').join('') + '</tr></thead><tbody>' + rows + '</tbody></table>';
-    });
-
-    // Block 级处理
-    const lines = html.split('\n');
+    const lines = escapeHtml(String(md || '').replace(/\r/g, '')).split('\n');
     const result = [];
-    let inList = false;
+    let listType = null;
+    let pendingBreak = false;
 
-    for (const line of lines) {
-      const trimmed = line.trim();
+    const closeList = () => {
+      if (listType) result.push(`</${listType}>`);
+      listType = null;
+    };
+    // 空行只表示“这里分段”：给下一块加一点上边距，不再插入 <br>，避免模型习惯性空行造成大片空白。
+    const push = (html) => {
+      const gap = pendingBreak && result.length > 0;
+      pendingBreak = false;
+      result.push(gap ? html.replace(/^<(\w+)( class="([^"]*)")?/, (_, tag, __, cls) => `<${tag} class="${cls ? `${cls} ` : ''}we-gap"`) : html);
+    };
 
-      // 水平分割线
+    for (let index = 0; index < lines.length; index += 1) {
+      const trimmed = lines[index].trim();
+
+      if (trimmed === '') {
+        closeList();
+        pendingBreak = result.length > 0;
+        continue;
+      }
+
       if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-        if (inList) { result.push('</ul>'); inList = false; }
+        closeList();
+        pendingBreak = false;
         result.push('<hr>');
         continue;
       }
 
-      // 标题
-      const headingMatch = trimmed.match(/^(#{1,6})\s(.+)$/);
+      const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
       if (headingMatch) {
-        if (inList) { result.push('</ul>'); inList = false; }
+        closeList();
         const level = headingMatch[1].length;
-        result.push(`<h${level}>${headingMatch[2]}</h${level}>`);
+        push(`<h${level}>${renderInline(headingMatch[2])}</h${level}>`);
         continue;
       }
 
-      // 无序列表
-      if (/^[-*]\s/.test(trimmed)) {
-        if (!inList) { result.push('<ul>'); inList = true; }
-        result.push('<li>' + trimmed.replace(/^[-*]\s/, '') + '</li>');
+      // 表格：表头行 + 分隔行 + 数据行。
+      const separator = lines[index + 1]?.trim() || '';
+      if (/^\|.*\|$/.test(trimmed) && /^\|[\s:|-]+\|$/.test(separator) && separator.includes('-')) {
+        closeList();
+        const headers = splitTableRow(trimmed);
+        const rows = [];
+        index += 2;
+        while (index < lines.length && /^\|.*\|$/.test(lines[index].trim())) {
+          rows.push(splitTableRow(lines[index].trim()));
+          index += 1;
+        }
+        index -= 1;
+        push('<table><thead><tr>'
+          + headers.map((cell) => `<th>${renderInline(cell)}</th>`).join('')
+          + '</tr></thead><tbody>'
+          + rows.map((row) => `<tr>${row.map((cell) => `<td>${renderInline(cell)}</td>`).join('')}</tr>`).join('')
+          + '</tbody></table>');
         continue;
       }
 
-      if (inList) { result.push('</ul>'); inList = false; }
-
-      // 已是 HTML block
-      if (/^<(table|thead|tbody|tr|th|td)\b/.test(trimmed)) {
-        result.push(trimmed);
+      const bulletMatch = trimmed.match(/^[-*+•]\s+(.*)$/);
+      const orderedMatch = bulletMatch ? null : trimmed.match(/^\d{1,3}[.)]\s+(.*)$/);
+      if (bulletMatch || orderedMatch) {
+        const type = bulletMatch ? 'ul' : 'ol';
+        if (listType !== type) {
+          closeList();
+          push(`<${type}>`);
+          listType = type;
+        }
+        result.push(`<li>${renderInline((bulletMatch || orderedMatch)[1])}</li>`);
         continue;
       }
 
-      if (trimmed === '') { result.push('<br>'); continue; }
-
-      result.push('<p>' + trimmed + '</p>');
+      closeList();
+      const inline = renderInline(trimmed);
+      // “本句”义项是有上下文时最重要的一行，单独加样式突出。
+      const inContext = /^<strong>(?:本句[：:]|In context:)<\/strong>/i.test(inline);
+      push(inContext ? `<p class="we-in-context">${inline}</p>` : `<p>${inline}</p>`);
     }
 
-    if (inList) result.push('</ul>');
+    closeList();
     return result.join('');
   }
 
